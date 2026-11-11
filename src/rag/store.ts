@@ -31,7 +31,7 @@ export interface SaveMemoryInput {
 
 export interface SearchMemoryInput {
   readonly thread: ThreadRef;
-  /** Restrict to memories that involve any of these users (as author or subject). Empty = no filter. */
+  /** Restrict to memories ABOUT any of these users (subjects, not the author). Empty = no filter. */
   readonly userIds: readonly string[];
   /** Free-text query, matched accent-insensitively against content and names. */
   readonly query: string;
@@ -47,7 +47,7 @@ export interface MemorySearchHit {
  * Key layout (all keys are scoped to exactly one thread, never queried across threads):
  *   rag:{kind}:{threadId}:records          HASH   recordId -> JSON(MemoryRecord)
  *   rag:{kind}:{threadId}:timeline         ZSET   recordId scored by createdAt (ms)
- *   rag:{kind}:{threadId}:user:{userId}    SET    recordIds involving that user (author or subject)
+ *   rag:{kind}:{threadId}:user:{userId}    SET    recordIds whose subjects include that user
  */
 export class MemoryStore {
   public constructor(private readonly redis: RedisClient) {}
@@ -67,12 +67,13 @@ export class MemoryStore {
     };
 
     const prefix = threadPrefix(input.thread);
-    const involvedUserIds = new Set<string>([record.authorId, ...subjects.map((subject) => subject.id)]);
+    // Index by subject only: "info about X" must not return memories X merely asked the bot to save.
+    const subjectIds = new Set<string>(subjects.map((subject) => subject.id));
 
     const pipeline = this.redis.pipeline();
     pipeline.hset(`${prefix}:records`, { [record.id]: JSON.stringify(record) });
     pipeline.zadd(`${prefix}:timeline`, { score: createdAt.getTime(), member: record.id });
-    for (const userId of involvedUserIds) {
+    for (const userId of subjectIds) {
       pipeline.sadd(`${prefix}:user:${userId}`, record.id);
     }
     await pipeline.exec();
@@ -115,13 +116,14 @@ export class MemoryStore {
   }
 
   private async loadAll(thread: ThreadRef): Promise<MemoryRecord[]> {
-    const raw = await this.redis.hgetall<Record<string, string>>(`${threadPrefix(thread)}:records`);
-    if (!raw) return [];
+    // HVALS returns a plain string[] (HGETALL comes back as a flat [field, value, ...] array when
+    // automatic deserialization is off).
+    const raw: string[] = await this.redis.hvals(`${threadPrefix(thread)}:records`);
     const records: MemoryRecord[] = [];
-    for (const [id, value] of Object.entries(raw)) {
+    for (const value of raw) {
       const record = typeof value === "string" ? safeParseJson(value, memoryRecordSchema) : null;
       if (!record) {
-        log.warn({ thread, recordId: id }, "Skipping corrupt memory record");
+        log.warn({ thread }, "Skipping corrupt memory record");
         continue;
       }
       // Defence in depth: never return a record that belongs to another thread.

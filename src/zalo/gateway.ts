@@ -84,8 +84,18 @@ export class ZcaGateway implements ZaloGateway {
       senderName: this.self.name,
       text: message.text,
       imageUrls: [],
+      links: [],
       mentions: message.mentions.map((m) => ({ ...m, isAll: false })),
-      quote: replyTo ? { ownerId: replyTo.senderId, text: replyTo.text } : null,
+      quote: replyTo
+        ? {
+            msgId: replyTo.msgId,
+            ownerId: replyTo.senderId,
+            ownerName: replyTo.senderName,
+            text: replyTo.text,
+            imageUrls: replyTo.imageUrls,
+            links: replyTo.links,
+          }
+        : null,
       timestamp: Date.now(),
       isSelf: true,
     });

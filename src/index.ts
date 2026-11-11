@@ -46,6 +46,7 @@ async function main(): Promise<void> {
     notifier,
     qrMaxAttempts: config.ZALO_QR_MAX_ATTEMPTS,
     qrPauseMs: config.ZALO_QR_PAUSE_MS,
+    logRawMessages: config.ZALO_LOG_RAW,
     onMessage: createMessageHandler({ config, ai, memory, history, notifier }),
   });
 

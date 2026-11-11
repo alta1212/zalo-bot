@@ -111,7 +111,7 @@ Mọi key được tách theo thread, không bao giờ truy vấn chéo:
 ```
 rag:{group|user}:{threadId}:records         HASH  recordId → JSON MemoryRecord
 rag:{group|user}:{threadId}:timeline        ZSET  recordId theo createdAt
-rag:{group|user}:{threadId}:user:{userId}   SET   recordId liên quan tới userId (tác giả hoặc subject)
+rag:{group|user}:{threadId}:user:{userId}   SET   recordId có userId là subject (người được nói tới, không tính người nhờ lưu)
 ```
 
 Tìm kiếm: lọc theo index userId (nếu có) + chấm điểm theo từ khoá trên nội dung và tên subject (không phân biệt dấu tiếng Việt). Đây là tìm kiếm từ khoá, chưa dùng embedding: phù hợp quy mô ghi nhớ của từng nhóm. Nếu cần tìm theo ngữ nghĩa, có thể thay `MemoryStore.search` bằng Upstash Vector mà không phải sửa handler.

@@ -41,8 +41,10 @@ const envSchema = z.object({
 
   ZALO_QR_MAX_ATTEMPTS: z.coerce.number().int().positive().default(10),
   ZALO_QR_PAUSE_MS: z.coerce.number().int().positive().default(900_000),
+  /** Log the raw zca-js payload of every incoming message (for debugging message formats). */
+  ZALO_LOG_RAW: z.stringbool().default(false),
 
-  LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace"]).default("info"),
+  LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
 });
 
 export type AppConfig = z.infer<typeof envSchema>;

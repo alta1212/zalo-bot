@@ -21,10 +21,18 @@ export interface MessageMention {
   readonly isAll: boolean;
 }
 
-/** Quote (reply) metadata attached to a message. */
+/**
+ * The message being replied to ("trả lời tin nhắn" in Zalo). Built from the quote payload;
+ * the handler may replace it with the full original message when found in history.
+ */
 export interface MessageQuote {
+  /** Global message id of the quoted message (matches `ChatMessage.msgId`), if known. */
+  readonly msgId: string | null;
   readonly ownerId: string;
+  readonly ownerName: string;
   readonly text: string;
+  readonly imageUrls: readonly string[];
+  readonly links: readonly string[];
 }
 
 /** Normalised chat message used by every module (independent of zca-js wire format). */
@@ -38,6 +46,8 @@ export interface ChatMessage {
   readonly text: string;
   /** Image URLs attached to the message. */
   readonly imageUrls: readonly string[];
+  /** Web links shared in the message (link previews + URLs found in text). */
+  readonly links: readonly string[];
   readonly mentions: readonly MessageMention[];
   readonly quote: MessageQuote | null;
   /** Epoch milliseconds. */

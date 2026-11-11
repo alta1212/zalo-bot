@@ -4,18 +4,17 @@ import {
   buildSystemInstruction,
   runConversation,
   type AiClient,
-  type PromptImage,
-  type PromptMessage,
 } from "../ai/index.js";
 import type { AppConfig } from "../config/index.js";
 import type { MemoryStore } from "../rag/index.js";
 import type { Notifier } from "../telegram/index.js";
 import type { ChatMessage, Person } from "../types/index.js";
-import { downloadImage, type HistoryStore, type IncomingMessageHandler, type ZaloGateway } from "../zalo/index.js";
+import type { HistoryStore, IncomingMessageHandler, ZaloGateway } from "../zalo/index.js";
 import { childLogger } from "../logger/index.js";
 import { KeyedSerialQueue, toError } from "../utils/index.js";
 import { renderReply } from "./mentions.js";
 import { createToolExecutor } from "./memoryTools.js";
+import { buildPromptInputs, resolveQuote } from "./promptInputs.js";
 import { shouldRespond } from "./trigger.js";
 
 const log = childLogger("handlers");
@@ -73,14 +72,18 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
 
   try {
     const context = await loadThreadContext(gateway, message);
-    const history = await gateway.getRecentMessages(message.thread, deps.config.HISTORY_LIMIT, message.msgId);
+    // Only messages up to the triggering one: anything newer must not push it out of the "reply to" slot.
+    const history = (await gateway.getRecentMessages(message.thread, deps.config.HISTORY_LIMIT + 5, message.msgId))
+      .filter((past) => past.timestamp <= message.timestamp)
+      .slice(-deps.config.HISTORY_LIMIT);
     for (const past of history) if (!context.names.has(past.senderId)) context.names.set(past.senderId, past.senderName);
 
-    const promptMessages = await attachImages([...history, message], deps.config.MAX_CONTEXT_IMAGES);
-    const current = promptMessages[promptMessages.length - 1];
-    if (!current) throw new Error("Prompt building produced no messages");
+    const quote = resolveQuote(message, history);
+    if (quote && !context.names.has(quote.ownerId)) context.names.set(quote.ownerId, quote.ownerName);
+    const inputs = await buildPromptInputs(history, message, quote, deps.config.MAX_CONTEXT_IMAGES);
 
-    const resolveName = (id: string): string => context.names.get(id) ?? id;
+    const resolveName = (id: string): string =>
+      id === gateway.self.id ? `${gateway.self.name} (bạn)` : context.names.get(id) ?? id;
     const systemInstruction = buildSystemInstruction({
       thread: message.thread,
       bot: gateway.self,
@@ -89,7 +92,7 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
       now: new Date(),
       timeZone: TIME_ZONE,
     });
-    const contents = buildContents(promptMessages.slice(0, -1), current, resolveName, TIME_ZONE);
+    const contents = buildContents(inputs.history, inputs.current, resolveName, TIME_ZONE);
 
     const executor = createToolExecutor({
       thread: message.thread,
@@ -138,29 +141,6 @@ async function loadThreadContext(gateway: ZaloGateway, message: ChatMessage): Pr
       : [];
 
   return { sender, mentioned, members, names };
-}
-
-/** Downloads the most recent images (up to `maxImages`) and pairs them with their messages. */
-async function attachImages(messages: readonly ChatMessage[], maxImages: number): Promise<PromptMessage[]> {
-  const wanted: { index: number; url: string }[] = [];
-  for (let i = messages.length - 1; i >= 0 && wanted.length < maxImages; i -= 1) {
-    const message = messages[i];
-    if (!message || message.isSelf) continue;
-    for (const url of message.imageUrls) {
-      if (wanted.length >= maxImages) break;
-      wanted.push({ index: i, url });
-    }
-  }
-
-  const downloaded = await Promise.all(wanted.map(async (w) => ({ ...w, image: await downloadImage(w.url) })));
-  const imagesByIndex = new Map<number, PromptImage[]>();
-  for (const item of downloaded) {
-    if (!item.image) continue;
-    const list = imagesByIndex.get(item.index) ?? [];
-    list.push(item.image);
-    imagesByIndex.set(item.index, list);
-  }
-  return messages.map((message, index) => ({ message, images: imagesByIndex.get(index) ?? [] }));
 }
 
 async function handleFailure(

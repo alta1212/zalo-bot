@@ -25,6 +25,7 @@ src/
   types/         # shared types
   logger/        # pino root logger + child loggers
   redis/         # Upstash client + zod-validated JSON parsing
+  web/           # read web links shared in chat (SSRF-guarded fetch + HTML → text)
   utils/         # small generic helpers (async queue/throttle, text normalisation, secret masking)
   index.ts       # bootstrap
 scripts/         # one-off CLI helpers (e.g. create TELEGRAM_SESSION)

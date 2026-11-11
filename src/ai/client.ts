@@ -178,7 +178,11 @@ export class GeminiClient implements AiClient {
       .filter((call): call is typeof call & { name: string } => typeof call.name === "string")
       .map((call) => ({ id: call.id ?? null, name: call.name, args: call.args ?? {} }));
 
-    const text = response.text ?? "";
+    // Join text parts ourselves: `response.text` warns via console when function calls are present.
+    const text = (modelContent.parts ?? [])
+      .filter((part) => typeof part.text === "string" && part.thought !== true)
+      .map((part) => part.text ?? "")
+      .join("");
     if (functionCalls.length === 0 && text.trim().length === 0) {
       const reason = candidate?.finishReason ?? response.promptFeedback?.blockReason ?? "EMPTY";
       throw new BadRequestError(`Gemini returned an empty response (reason: ${String(reason)})`);

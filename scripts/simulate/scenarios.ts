@@ -1,0 +1,116 @@
+/**
+ * Kịch bản giả lập cho `npm run simulate`. Sửa thoải mái.
+ *
+ * - `images`: tên file trong scripts/simulate/images/ hoặc một URL http(s).
+ * - `tags`: id những người được tag; trong `text` phải có đúng chuỗi "@<Tên>" tương ứng
+ *   để tính vị trí mention giống Zalo thật.
+ * - `id` + `quote`: tin này TRẢ LỜI (quote) tin có id tương ứng. `quote: "@bot"` = trả lời tin gần nhất của bot.
+ * - `quoteOld`: trả lời một tin CŨ không còn trong lịch sử — bot chỉ có dữ liệu nằm trong payload quote.
+ * - Link: URL trong `text` được tự nhận diện (giống tin link của Zalo).
+ * - `history`: các tin có sẵn trước đó (bot không xử lý, chỉ làm ngữ cảnh).
+ * - `turns`: lần lượt từng tin mới tới; bot chỉ trả lời tin thoả BOT_TRIGGER (tag / gọi tên).
+ */
+import type { Person, ThreadKind } from "../../src/types/index.js";
+
+export interface ScenarioMessage {
+  readonly id?: string;
+  readonly quote?: string;
+  readonly quoteOld?: { readonly from: string; readonly text: string; readonly images?: readonly string[] };
+  readonly from: string;
+  readonly text: string;
+  readonly images?: readonly string[];
+  readonly tags?: readonly string[];
+  /** Phút trước "bây giờ" (chỉ dùng cho history). */
+  readonly minutesAgo?: number;
+}
+
+export interface Scenario {
+  readonly name: string;
+  readonly description: string;
+  readonly threadKind: ThreadKind;
+  readonly threadName: string;
+  readonly bot: Person;
+  readonly members: readonly Person[];
+  readonly history: readonly ScenarioMessage[];
+  readonly turns: readonly ScenarioMessage[];
+}
+
+const BOT: Person = { id: "900000000000000001", name: "Trợ Lý" };
+const LAN: Person = { id: "100000000000000001", name: "Lan" };
+const NAM: Person = { id: "100000000000000002", name: "Nam" };
+const HUNG: Person = { id: "100000000000000003", name: "Hùng" };
+const MAI: Person = { id: "100000000000000004", name: "Mai" };
+
+export const scenarios: readonly Scenario[] = [
+  {
+    name: "group",
+    description: "Nhóm 'Team Đi Ăn': ghi nhớ, đọc ảnh trong lịch sử, tra cứu + tag, không tìm thấy, gọi tên không tag",
+    threadKind: "group",
+    threadName: "Team Đi Ăn",
+    bot: BOT,
+    members: [BOT, LAN, NAM, HUNG, MAI],
+    history: [
+      { from: LAN.id, text: "Tối nay team đi ăn gì đây mọi người?", minutesAgo: 30 },
+      { from: NAM.id, text: "Quán đầu ngõ ngon lắm nè", images: ["pho.jpg"], minutesAgo: 28 },
+      { from: HUNG.id, text: "Mình thì thích món này hơn", images: ["banh-mi.jpg"], minutesAgo: 27 },
+      { from: MAI.id, text: "Bé nhà mình hôm nay lười ghê", images: ["cat.jpg"], minutesAgo: 20 },
+      { from: LAN.id, text: "@Nam mai sinh nhật Hùng đó, nhớ mua quà nha", tags: [NAM.id], minutesAgo: 15 },
+    ],
+    turns: [
+      {
+        from: LAN.id,
+        text: "@Trợ Lý nhớ giúp là @Nam thích ăn phở bò và bị dị ứng hải sản nhé",
+        tags: [BOT.id, NAM.id],
+      },
+      { from: HUNG.id, text: "ê mọi người ơi tối nay mấy giờ đi?" },
+      { from: HUNG.id, text: "@Trợ Lý ảnh Nam gửi lúc nãy là món gì vậy? còn ảnh của Mai là gì?", tags: [BOT.id] },
+      { from: MAI.id, text: "@Trợ Lý @Nam thích ăn gì, có kiêng gì không?", tags: [BOT.id, NAM.id] },
+      { from: HUNG.id, text: "@Trợ Lý thế @Lan thích ăn gì?", tags: [BOT.id, LAN.id] },
+      { from: LAN.id, text: "Trợ lý ơi sinh nhật Hùng là hôm nào nhỉ?" },
+    ],
+  },
+  {
+    name: "reply",
+    description: "Trả lời (quote) tin có ảnh / link / chữ, tag bot chỉ kèm ảnh, tag bot chỉ kèm link, quote tin cũ, trả lời tin của bot",
+    threadKind: "group",
+    threadName: "Team Đi Ăn",
+    bot: BOT,
+    members: [BOT, LAN, NAM, HUNG, MAI],
+    history: [
+      { id: "pho", from: NAM.id, text: "Quán đầu ngõ nè", images: ["pho.jpg"], minutesAgo: 40 },
+      { id: "cat", from: MAI.id, text: "[ảnh]", images: ["cat.jpg"], minutesAgo: 35 },
+      { id: "wiki", from: HUNG.id, text: "đọc thử bài này đi https://vi.wikipedia.org/wiki/Ph%E1%BB%9F", minutesAgo: 30 },
+      { id: "plan", from: LAN.id, text: "Tối nay 7h tập trung ở cổng công ty, ai đến trễ bao trà sữa nha", minutesAgo: 25 },
+      { from: HUNG.id, text: "ok", minutesAgo: 24 },
+      { from: MAI.id, text: "ok luôn, mà hôm nay trời mưa to quá", minutesAgo: 23 },
+    ],
+    turns: [
+      { from: LAN.id, quote: "cat", text: "@Trợ Lý con này giống gì vậy?", tags: [BOT.id] },
+      { from: NAM.id, quote: "wiki", text: "@Trợ Lý tóm tắt giúp mình với", tags: [BOT.id] },
+      { from: HUNG.id, quote: "plan", text: "@Trợ Lý mấy giờ nhỉ, đến trễ thì sao?", tags: [BOT.id] },
+      { from: MAI.id, text: "@Trợ Lý", images: ["banh-mi.jpg"], tags: [BOT.id] },
+      { from: HUNG.id, text: "@Trợ Lý https://nodejs.org/en/blog", tags: [BOT.id] },
+      {
+        from: LAN.id,
+        quoteOld: { from: HUNG.id, text: "[ảnh]", images: ["banh-mi.jpg"] },
+        text: "@Trợ Lý món trong ảnh này tên gì?",
+        tags: [BOT.id],
+      },
+      { from: MAI.id, quote: "@bot", text: "thật á? ngon không" },
+    ],
+  },
+  {
+    name: "direct",
+    description: "Chat riêng với Nam: gửi ảnh nhờ nhớ, hỏi lại, hỏi về người khác",
+    threadKind: "user",
+    threadName: "Nam",
+    bot: BOT,
+    members: [BOT, NAM],
+    history: [{ from: NAM.id, text: "Chào bot", minutesAgo: 5 }],
+    turns: [
+      { from: NAM.id, text: "Đây là món mình thích nhất, nhớ giúp mình nhé", images: ["banh-mi.jpg"] },
+      { from: NAM.id, text: "Mình thích ăn món gì nhất ấy nhỉ?" },
+      { from: NAM.id, text: "Thế Lan thích ăn gì?" },
+    ],
+  },
+];

@@ -11,8 +11,18 @@ const chatMessageSchema = z.object({
   senderName: z.string(),
   text: z.string(),
   imageUrls: z.array(z.string()),
+  links: z.array(z.string()).default([]),
   mentions: z.array(z.object({ uid: z.string(), pos: z.number(), len: z.number(), isAll: z.boolean() })),
-  quote: z.object({ ownerId: z.string(), text: z.string() }).nullable(),
+  quote: z
+    .object({
+      msgId: z.string().nullable().default(null),
+      ownerId: z.string(),
+      ownerName: z.string().default(""),
+      text: z.string(),
+      imageUrls: z.array(z.string()).default([]),
+      links: z.array(z.string()).default([]),
+    })
+    .nullable(),
   timestamp: z.number(),
   isSelf: z.boolean(),
 });

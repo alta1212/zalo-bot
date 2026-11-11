@@ -18,4 +18,4 @@ export type { ConversationInput, ConversationResult } from "./agent.js";
 export { TOOL_NAMES, memoryToolDeclarations, dispatchToolCall } from "./tools.js";
 export type { ToolExecutor, SaveMemoryArgs, SearchMemoryArgs, ToolName } from "./tools.js";
 export { buildSystemInstruction, buildContents, formatMessageLine, MENTION_TOKEN_REGEX } from "./prompt.js";
-export type { PromptContext, PromptImage, PromptMessage } from "./prompt.js";
+export type { PromptContext, PromptImage, PromptLink, PromptMessage, PromptQuote } from "./prompt.js";

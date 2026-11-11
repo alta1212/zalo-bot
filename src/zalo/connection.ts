@@ -23,6 +23,7 @@ export interface ZaloConnectionDeps {
   readonly notifier: Notifier;
   readonly qrMaxAttempts: number;
   readonly qrPauseMs: number;
+  readonly logRawMessages: boolean;
   readonly onMessage: IncomingMessageHandler;
 }
 
@@ -134,6 +135,9 @@ export class ZaloConnection {
   }
 
   private dispatch(raw: Message, gateway: ZaloGateway): void {
+    if (this.deps.logRawMessages) {
+      log.info({ type: raw.type, threadId: raw.threadId, isSelf: raw.isSelf, data: raw.data }, "Raw Zalo message");
+    }
     let message: ChatMessage;
     try {
       message = gateway.ingest(raw);
