@@ -1,0 +1,70 @@
+/** Kind of conversation a message belongs to. */
+export type ThreadKind = "user" | "group";
+
+/** Identifies a single conversation. Memories and history never cross thread boundaries. */
+export interface ThreadRef {
+  readonly kind: ThreadKind;
+  readonly id: string;
+}
+
+/** A person referenced by id + display name. */
+export interface Person {
+  readonly id: string;
+  readonly name: string;
+}
+
+/** A user tagged in a group message. `isAll` is true for an "@All" mention. */
+export interface MessageMention {
+  readonly uid: string;
+  readonly pos: number;
+  readonly len: number;
+  readonly isAll: boolean;
+}
+
+/** Quote (reply) metadata attached to a message. */
+export interface MessageQuote {
+  readonly ownerId: string;
+  readonly text: string;
+}
+
+/** Normalised chat message used by every module (independent of zca-js wire format). */
+export interface ChatMessage {
+  readonly msgId: string;
+  readonly cliMsgId: string;
+  readonly thread: ThreadRef;
+  readonly senderId: string;
+  readonly senderName: string;
+  /** Text content, or a short placeholder such as "[sticker]" for non-text messages. */
+  readonly text: string;
+  /** Image URLs attached to the message. */
+  readonly imageUrls: readonly string[];
+  readonly mentions: readonly MessageMention[];
+  readonly quote: MessageQuote | null;
+  /** Epoch milliseconds. */
+  readonly timestamp: number;
+  /** True when sent by the bot's own Zalo account. */
+  readonly isSelf: boolean;
+}
+
+/** Group member as seen by the bot. */
+export type GroupMember = Person;
+
+/** A stored memory record (RAG data). */
+export interface MemoryRecord {
+  readonly id: string;
+  readonly threadId: string;
+  readonly threadType: ThreadKind;
+  readonly content: string;
+  readonly authorId: string;
+  readonly authorName: string;
+  readonly subjects: readonly Person[];
+  /** ISO-8601 timestamp. */
+  readonly createdAt: string;
+}
+
+/** Outgoing text message, with mentions already resolved to positions. */
+export interface OutgoingMessage {
+  readonly text: string;
+  readonly mentions: readonly { readonly uid: string; readonly pos: number; readonly len: number }[];
+}
+export type { JsonPrimitive, JsonValue, JsonObject } from "./json.js";

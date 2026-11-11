@@ -1,0 +1,83 @@
+import { GeminiClient } from "./ai/index.js";
+import { ConfigError, loadConfig, type AppConfig } from "./config/index.js";
+import { createMessageHandler } from "./handlers/index.js";
+import { logger, setLogLevel } from "./logger/index.js";
+import { MemoryStore } from "./rag/index.js";
+import { createRedisClient } from "./redis/index.js";
+import { TelegramNotifier } from "./telegram/index.js";
+import { toError } from "./utils/index.js";
+import { GroupMemberService, HistoryStore, SessionStore, ZaloConnection } from "./zalo/index.js";
+
+function loadConfigOrExit(): AppConfig {
+  try {
+    return loadConfig();
+  } catch (error: unknown) {
+    if (error instanceof ConfigError) {
+      logger.fatal({ issues: error.issues }, "Invalid configuration — check your environment variables");
+    } else {
+      logger.fatal({ err: toError(error) }, "Failed to load configuration");
+    }
+    // Give the (async) log transport a moment to flush before exiting.
+    setTimeout(() => process.exit(1), 200);
+    throw error;
+  }
+}
+
+async function main(): Promise<void> {
+  const config = loadConfigOrExit();
+  setLogLevel(config.LOG_LEVEL);
+
+  const redis = createRedisClient(config);
+  await redis.ping();
+  logger.info("Connected to Upstash Redis");
+
+  const notifier = new TelegramNotifier(config);
+  const ai = new GeminiClient(config);
+  const memory = new MemoryStore(redis);
+  // Keep a little more than HISTORY_LIMIT so the context is still full after filtering.
+  const history = new HistoryStore(redis, Math.max(config.HISTORY_LIMIT * 2, 40));
+  const members = new GroupMemberService(redis, config.GROUP_MEMBERS_CACHE_TTL_SEC);
+  const sessionStore = new SessionStore(redis);
+
+  const connection = new ZaloConnection({
+    sessionStore,
+    history,
+    members,
+    notifier,
+    qrMaxAttempts: config.ZALO_QR_MAX_ATTEMPTS,
+    qrPauseMs: config.ZALO_QR_PAUSE_MS,
+    onMessage: createMessageHandler({ config, ai, memory, history, notifier }),
+  });
+
+  let shuttingDown = false;
+  const shutdown = (signal: NodeJS.Signals): void => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    logger.info({ signal }, "Shutting down");
+    connection.stop();
+    void notifier.disconnect().finally(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5_000).unref();
+  };
+  process.on("SIGINT", shutdown);
+  process.on("SIGTERM", shutdown);
+
+  process.on("unhandledRejection", (reason: unknown) => {
+    logger.error({ err: toError(reason) }, "Unhandled promise rejection");
+  });
+  process.on("uncaughtException", (error: Error) => {
+    logger.fatal({ err: error }, "Uncaught exception, exiting so the platform can restart the service");
+    void notifier
+      .sendText(`💥 Zalo bot crash: ${error.message}`)
+      .finally(() => process.exit(1));
+    setTimeout(() => process.exit(1), 5_000).unref();
+  });
+
+  logger.info({ trigger: config.BOT_TRIGGER, historyLimit: config.HISTORY_LIMIT }, "Zalo bot starting");
+  await connection.run();
+}
+
+main().catch((error: unknown) => {
+  if (error instanceof ConfigError) return; // already logged; exit scheduled
+  logger.fatal({ err: toError(error) }, "Fatal startup error");
+  setTimeout(() => process.exit(1), 200);
+});
