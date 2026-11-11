@@ -1,5 +1,5 @@
 import { ThreadType, type API, type Message, type SendMessageQuote, type MessageContent } from "zca-js";
-import type { ChatMessage, OutgoingMessage, Person, ThreadRef } from "../types/index.js";
+import type { ChatMessage, OutgoingImage, OutgoingMessage, Person, ThreadRef } from "../types/index.js";
 import { childLogger } from "../logger/index.js";
 import { toError } from "../utils/index.js";
 import type { HistoryStore } from "./historyStore.js";
@@ -9,6 +9,7 @@ import { normalizeMessage } from "./normalize.js";
 const log = childLogger("zalo.gateway");
 
 const RAW_CACHE_SIZE = 500;
+const SENT_IDS_SIZE = 300;
 
 /** The Zalo operations handlers need, independent of zca-js wire types. */
 export interface ZaloGateway {
@@ -20,10 +21,18 @@ export interface ZaloGateway {
   getGroupDirectory(groupId: string): Promise<GroupDirectory>;
   /** Sends a text message (optionally quoting `replyTo`) and records it in history. */
   sendText(thread: ThreadRef, message: OutgoingMessage, replyTo?: ChatMessage): Promise<void>;
+  /** Sends an image with an optional caption and records it in history. */
+  sendImage(thread: ThreadRef, image: OutgoingImage, caption: string): Promise<void>;
+  /**
+   * True if `msgId` was sent by the bot itself (selfListen echoes the bot's own sends back;
+   * those must not be treated as messages typed by the account owner).
+   */
+  wasSentByBot(msgId: string): boolean;
 }
 
 export class ZcaGateway implements ZaloGateway {
   private readonly rawById = new Map<string, Message>();
+  private readonly sentIds = new Set<string>();
 
   public constructor(
     private readonly api: API,
@@ -72,9 +81,9 @@ export class ZcaGateway implements ZaloGateway {
     const quote = replyTo ? this.toQuote(replyTo.msgId) : null;
     if (quote) content.quote = quote;
 
-    const type = thread.kind === "group" ? ThreadType.Group : ThreadType.User;
-    const result = await this.api.sendMessage(content, thread.id, type);
+    const result = await this.api.sendMessage(content, thread.id, threadTypeOf(thread));
     const msgId = result.message ? String(result.message.msgId) : `local-${Date.now()}`;
+    this.rememberSent([msgId]);
 
     await this.history.append({
       msgId,
@@ -101,6 +110,53 @@ export class ZcaGateway implements ZaloGateway {
     });
   }
 
+  public async sendImage(thread: ThreadRef, image: OutgoingImage, caption: string): Promise<void> {
+    const content: MessageContent = {
+      msg: caption,
+      attachments: {
+        data: image.data,
+        filename: image.filename,
+        metadata: {
+          totalSize: image.data.length,
+          ...(image.width !== undefined ? { width: image.width } : {}),
+          ...(image.height !== undefined ? { height: image.height } : {}),
+        },
+      },
+    };
+    const result = await this.api.sendMessage(content, thread.id, threadTypeOf(thread));
+    const ids = [result.message, ...result.attachment].flatMap((r) => (r ? [String(r.msgId)] : []));
+    this.rememberSent(ids);
+
+    const msgId = ids[0] ?? `local-${Date.now()}`;
+    await this.history.append({
+      msgId,
+      cliMsgId: msgId,
+      thread,
+      senderId: this.self.id,
+      senderName: this.self.name,
+      text: caption ? `[ảnh] ${caption}` : "[ảnh]",
+      imageUrls: [],
+      links: [],
+      mentions: [],
+      quote: null,
+      timestamp: Date.now(),
+      isSelf: true,
+    });
+  }
+
+  public wasSentByBot(msgId: string): boolean {
+    return this.sentIds.has(msgId);
+  }
+
+  private rememberSent(ids: readonly string[]): void {
+    for (const id of ids) this.sentIds.add(id);
+    while (this.sentIds.size > SENT_IDS_SIZE) {
+      const oldest = this.sentIds.values().next();
+      if (oldest.done) break;
+      this.sentIds.delete(oldest.value);
+    }
+  }
+
   private toQuote(msgId: string): SendMessageQuote | null {
     const raw = this.rawById.get(msgId);
     if (!raw) return null;
@@ -118,4 +174,8 @@ export class ZcaGateway implements ZaloGateway {
       ttl: data.ttl,
     };
   }
+}
+
+function threadTypeOf(thread: ThreadRef): ThreadType {
+  return thread.kind === "group" ? ThreadType.Group : ThreadType.User;
 }

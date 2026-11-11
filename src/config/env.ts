@@ -44,6 +44,11 @@ const envSchema = z.object({
   /** Log the raw zca-js payload of every incoming message (for debugging message formats). */
   ZALO_LOG_RAW: z.stringbool().default(false),
 
+  /** Payment QR endpoint for the `/qr <amount>` command; the amount is sent as `?money=`. */
+  QR_API_URL: z.url().default("https://nuoitanh.com/qr"),
+  /** Endpoint for the `/qr-meme <amount>` command. */
+  QR_MEME_API_URL: z.url().default("https://nuoitanh.com/qr-meme"),
+
   LOG_LEVEL: z.enum(["fatal", "error", "warn", "info", "debug", "trace", "silent"]).default("info"),
 });
 

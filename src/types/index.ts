@@ -72,6 +72,16 @@ export interface MemoryRecord {
   readonly createdAt: string;
 }
 
+/** Outgoing image (e.g. a generated payment QR). */
+export interface OutgoingImage {
+  readonly data: Buffer;
+  readonly mimeType: string;
+  /** Must have an extension (zca-js uses it to pick the upload type). */
+  readonly filename: `${string}.${string}`;
+  readonly width?: number;
+  readonly height?: number;
+}
+
 /** Outgoing text message, with mentions already resolved to positions. */
 export interface OutgoingMessage {
   readonly text: string;

@@ -21,6 +21,7 @@ src/
   telegram/      # send QR image + status notifications
   ai/            # Gemini client, key pool + retry/fallback, tools (function calling), prompt building
   rag/           # store/search memories on Upstash Redis
+  commands/      # chat commands handled without AI (e.g. /qr <amount>)
   handlers/      # group / direct message handling (orchestrates the modules above)
   types/         # shared types
   logger/        # pino root logger + child loggers

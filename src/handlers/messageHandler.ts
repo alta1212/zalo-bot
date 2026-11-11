@@ -6,6 +6,7 @@ import {
   type AiClient,
 } from "../ai/index.js";
 import type { AppConfig } from "../config/index.js";
+import { fetchQrImage, formatVnd, parseQrCommand, QR_USAGE, type QrCommand } from "../commands/index.js";
 import type { MemoryStore } from "../rag/index.js";
 import type { Notifier } from "../telegram/index.js";
 import type { ChatMessage, Person } from "../types/index.js";
@@ -26,7 +27,10 @@ const ERROR_REPLY = "Xin lỗi, mình gặp lỗi khi xử lý tin nhắn này. 
 const EMPTY_REPLY = "Mình chưa có câu trả lời phù hợp, bạn nói rõ hơn được không?";
 
 export interface MessageHandlerDeps {
-  readonly config: Pick<AppConfig, "BOT_TRIGGER" | "BOT_NAMES" | "HISTORY_LIMIT" | "MAX_CONTEXT_IMAGES">;
+  readonly config: Pick<
+    AppConfig,
+    "BOT_TRIGGER" | "BOT_NAMES" | "HISTORY_LIMIT" | "MAX_CONTEXT_IMAGES" | "QR_API_URL" | "QR_MEME_API_URL"
+  >;
   readonly ai: AiClient;
   readonly memory: MemoryStore;
   readonly history: HistoryStore;
@@ -44,14 +48,31 @@ interface ThreadContext {
 export function createMessageHandler(deps: MessageHandlerDeps): IncomingMessageHandler {
   const queue = new KeyedSerialQueue();
 
-  return async (message: ChatMessage, gateway: ZaloGateway): Promise<void> => {
-    if (message.isSelf || message.senderId === gateway.self.id) return;
-
+  const record = async (message: ChatMessage): Promise<void> => {
     try {
       await deps.history.append(message);
     } catch (error: unknown) {
       log.warn({ err: toError(error), msgId: message.msgId }, "Failed to record message in history buffer");
     }
+  };
+
+  return async (message: ChatMessage, gateway: ZaloGateway): Promise<void> => {
+    const threadKey = `${message.thread.kind}:${message.thread.id}`;
+
+    // Messages from the bot's own Zalo account: either the bot's own sends echoed back by
+    // selfListen (ignore), or something the account owner typed by hand.
+    if (message.isSelf || message.senderId === gateway.self.id) {
+      if (gateway.wasSentByBot(message.msgId)) return;
+      await record(message);
+      // The owner can use /qr in direct chats only; owner messages never go to the AI.
+      if (message.thread.kind === "user") {
+        const command = parseQrCommand(message);
+        if (command) await queue.run(threadKey, () => handleQrCommand(deps, gateway, message, command, true));
+      }
+      return;
+    }
+
+    await record(message);
 
     const triggered = shouldRespond(message, {
       mode: deps.config.BOT_TRIGGER,
@@ -60,9 +81,67 @@ export function createMessageHandler(deps: MessageHandlerDeps): IncomingMessageH
     });
     if (!triggered) return;
 
-    const threadKey = `${message.thread.kind}:${message.thread.id}`;
+    const command = parseQrCommand(message);
+    if (command) {
+      await queue.run(threadKey, () => handleQrCommand(deps, gateway, message, command, false));
+      return;
+    }
+
     await queue.run(threadKey, () => processMessage(deps, gateway, message));
   };
+}
+
+/**
+ * `/qr <amount>`: fetches the payment QR image and sends it to the thread, without the AI.
+ * When the account owner typed the command, problems are reported on Telegram instead of in
+ * the chat (the other person should not see usage hints or errors).
+ */
+async function handleQrCommand(
+  deps: MessageHandlerDeps,
+  gateway: ZaloGateway,
+  message: ChatMessage,
+  command: QrCommand,
+  fromOwner: boolean,
+): Promise<void> {
+  const logCtx = { thread: message.thread, msgId: message.msgId, fromOwner, variant: command.variant };
+  const commandName = command.variant === "meme" ? "/qr-meme" : "/qr";
+  const replyTo = message.thread.kind === "group" ? message : undefined;
+
+  if (command.kind === "invalid") {
+    log.info({ ...logCtx, input: command.input }, "Invalid /qr amount");
+    if (fromOwner) {
+      await deps.notifier.sendText(`⚠️ Lệnh ${commandName} không hợp lệ ("${command.input}"). ${QR_USAGE}`);
+    } else {
+      await safeSend(() => gateway.sendText(message.thread, { text: QR_USAGE, mentions: [] }, replyTo), logCtx);
+    }
+    return;
+  }
+
+  try {
+    const apiUrl = command.variant === "meme" ? deps.config.QR_MEME_API_URL : deps.config.QR_API_URL;
+    const image = await fetchQrImage(apiUrl, command.amount);
+    await gateway.sendImage(message.thread, image, `QR chuyển khoản ${formatVnd(command.amount)}`);
+    log.info({ ...logCtx, amount: command.amount }, "QR image sent");
+  } catch (error: unknown) {
+    const err = toError(error);
+    log.error({ ...logCtx, err, amount: command.amount }, "Failed to send QR image");
+    if (fromOwner) {
+      await deps.notifier.sendText(`❗ Không gửi được ${commandName} ${formatVnd(command.amount)}: ${err.message}`);
+    } else {
+      await safeSend(
+        () => gateway.sendText(message.thread, { text: "Không tạo được mã QR lúc này, bạn thử lại sau nhé.", mentions: [] }, replyTo),
+        logCtx,
+      );
+    }
+  }
+}
+
+async function safeSend(send: () => Promise<void>, logCtx: Record<string, unknown>): Promise<void> {
+  try {
+    await send();
+  } catch (error: unknown) {
+    log.error({ ...logCtx, err: toError(error) }, "Failed to send reply");
+  }
 }
 
 async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, message: ChatMessage): Promise<void> {

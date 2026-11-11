@@ -14,6 +14,25 @@ Service Node.js + TypeScript dùng [`zca-js`](https://github.com/RFS-ADRENO/zca-
 - **Tools**: `save_memory`, `search_memory`.
 - **Gemini key pool**: round-robin, cooldown theo từng (key, model), retry/backoff, fallback Flash → Flash-Lite, cảnh báo Telegram khi quá tải (tối đa 1 lần / 10 phút).
 
+## Lệnh /qr và /qr-meme (không qua AI)
+
+- `/qr <số tiền>` → gọi `QR_API_URL?money=<số tiền>` (mặc định `https://nuoitanh.com/qr`)
+- `/qr-meme <số tiền>` → gọi `QR_MEME_API_URL?money=<số tiền>` (mặc định `https://nuoitanh.com/qr-meme`)
+
+Bot gửi ảnh trả về vào cuộc chat. Hai lệnh dùng chung quy tắc dưới đây.
+
+| Nơi gõ | Ai gõ | Kết quả |
+| --- | --- | --- |
+| Nhóm | Người khác, **có tag bot** (`@Bot /qr 50000`) | Gửi ảnh QR |
+| Nhóm | Người khác, không tag (khi `BOT_TRIGGER=mention`) | Bỏ qua |
+| Nhóm | Chính chủ tài khoản | Bỏ qua |
+| Chat riêng | Người kia (không cần tag) | Gửi ảnh QR |
+| Chat riêng | Chính chủ tài khoản gõ tay | Gửi ảnh QR vào cuộc chat đó |
+
+Số tiền nhận: `10000`, `10.000`, `10,000`, `50k`, `1.5tr`, `2m`, `85kđ` (1đ – 1 tỷ). Sai cú pháp → người khác nhận hướng dẫn; chính chủ gõ sai hoặc lỗi lấy QR → chỉ báo qua Telegram (khách không thấy).
+
+Để nhận được tin do chính chủ gõ, bot bật `selfListen` của zca-js. Tin của chính tài khoản **không bao giờ** được gửi cho AI; tin bot tự gửi (Zalo echo lại) được nhận diện và bỏ qua.
+
 ## Cấu trúc
 
 ```
@@ -25,6 +44,8 @@ src/
   telegram/   gửi ảnh QR + thông báo (GramJS)
   ai/         Gemini client, key pool, error classes, tools, agent loop, prompt
   rag/        MemoryStore trên Upstash Redis
+  commands/   lệnh không qua AI (/qr)
+  web/        đọc nội dung link (chặn SSRF)
   handlers/   điều phối xử lý tin nhắn (trigger, mention, tool executor)
   types/      type dùng chung
   utils/      helper (queue, throttle, mask secret, chuẩn hoá tiếng Việt)
@@ -83,6 +104,9 @@ Xem [`.env.example`](./.env.example). Thiếu/sai biến bắt buộc → app d�
 | `MAX_CONTEXT_IMAGES` | | `6` | Số ảnh tối đa gửi cho model |
 | `ZALO_QR_MAX_ATTEMPTS` | | `10` | |
 | `ZALO_QR_PAUSE_MS` | | `900000` | |
+| `QR_API_URL` | | `https://nuoitanh.com/qr` | Endpoint ảnh QR cho lệnh `/qr` |
+| `QR_MEME_API_URL` | | `https://nuoitanh.com/qr-meme` | Endpoint ảnh cho lệnh `/qr-meme` |
+| `ZALO_LOG_RAW` | | `false` | Log nguyên payload tin nhắn Zalo (debug) |
 | `LOG_LEVEL` | | `info` | |
 
 ## Ghi chú thiết kế

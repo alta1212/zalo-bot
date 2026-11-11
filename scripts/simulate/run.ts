@@ -12,7 +12,7 @@
  * Không gửi gì lên Telegram (notifier giả chỉ in ra màn hình).
  */
 import { createServer, type Server } from "node:http";
-import { readFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { extname, join, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stdout } from "node:process";
@@ -25,12 +25,13 @@ import { setLogLevel } from "../../src/logger/index.js";
 import { MemoryStore, threadPrefix } from "../../src/rag/index.js";
 import { createRedisClient, type RedisClient } from "../../src/redis/index.js";
 import type { Notifier } from "../../src/telegram/index.js";
-import type { ChatMessage, MessageQuote, OutgoingMessage, Person, ThreadRef } from "../../src/types/index.js";
+import type { ChatMessage, MessageQuote, OutgoingImage, OutgoingMessage, Person, ThreadRef } from "../../src/types/index.js";
 import { extractUrls } from "../../src/zalo/normalize.js";
 import { HistoryStore, type GroupDirectory, type ZaloGateway } from "../../src/zalo/index.js";
 import { scenarios, type Scenario, type ScenarioMessage } from "./scenarios.js";
 
 const IMAGES_DIR = join(fileURLToPath(new URL(".", import.meta.url)), "images");
+const OUTPUT_DIR = join(fileURLToPath(new URL(".", import.meta.url)), "output");
 
 const c = {
   dim: (s: string): string => `\x1b[2m${s}\x1b[0m`,
@@ -164,6 +165,7 @@ class PrintingAiClient implements AiClient {
 class SimulatedGateway implements ZaloGateway {
   public readonly messages: ChatMessage[] = [];
   public replies = 0;
+  private readonly sentIds = new Set<string>();
 
   public constructor(
     public readonly self: Person,
@@ -182,6 +184,36 @@ class SimulatedGateway implements ZaloGateway {
     return this.directory;
   }
 
+  public wasSentByBot(msgId: string): boolean {
+    return this.sentIds.has(msgId);
+  }
+
+  public async sendImage(thread: ThreadRef, image: OutgoingImage, caption: string): Promise<void> {
+    this.replies += 1;
+    await mkdir(OUTPUT_DIR, { recursive: true });
+    const path = join(OUTPUT_DIR, `${Date.now()}-${image.filename}`);
+    await writeFile(path, image.data);
+    const size = image.width && image.height ? ` ${image.width}×${image.height}` : "";
+    out(`${c.green(c.bold(`🤖 ${this.self.name}:`))} ${c.magenta(`[🖼 ${image.mimeType}${size} ${Math.round(image.data.length / 1024)}KB]`)} ${caption}`);
+    out(c.dim(`   ảnh đã lưu: ${path}`));
+    const msgId = `bot-${Date.now()}-${this.replies}`;
+    this.sentIds.add(msgId);
+    this.messages.push({
+      msgId,
+      cliMsgId: msgId,
+      thread,
+      senderId: this.self.id,
+      senderName: this.self.name,
+      text: `[ảnh] ${caption}`,
+      imageUrls: [],
+      links: [],
+      mentions: [],
+      quote: null,
+      timestamp: Date.now(),
+      isSelf: true,
+    });
+  }
+
   public async sendText(thread: ThreadRef, message: OutgoingMessage, replyTo?: ChatMessage): Promise<void> {
     this.replies += 1;
     out(`${c.green(c.bold(`🤖 ${this.self.name}:`))} ${highlightMentions(message)}`);
@@ -189,8 +221,10 @@ class SimulatedGateway implements ZaloGateway {
     if (message.mentions.length > 0) {
       out(c.dim(`   mentions: ${message.mentions.map((m) => `${m.uid}@${m.pos}+${m.len}`).join(", ")}`));
     }
+    const sentId = `bot-${Date.now()}-${this.replies}`;
+    this.sentIds.add(sentId);
     this.messages.push({
-      msgId: `bot-${Date.now()}-${this.replies}`,
+      msgId: sentId,
       cliMsgId: `bot-${this.replies}`,
       thread,
       senderId: this.self.id,
@@ -310,7 +344,8 @@ function toChatMessage(
     mentions,
     quote,
     timestamp,
-    isSelf: false,
+    // A message "from" the bot id simulates the account owner typing by hand.
+    isSelf: sender.id === scenario.bot.id,
   };
 }
 
@@ -321,7 +356,8 @@ function printUserMessage(message: ChatMessage, prefix: string): void {
     const qImages = q.imageUrls.map((u) => ` [🖼 ${basename(decodeURIComponent(u))}]`).join("");
     out(`${prefix}${c.cyan(`┃ ↳ trả lời ${q.ownerName}${q.msgId ? "" : " (tin cũ, chỉ có payload)"}: "${q.text}"${qImages}`)}`);
   }
-  out(`${prefix}${c.bold(`👤 ${message.senderName}:`)} ${message.text}${images}`);
+  const who = message.isSelf ? `🙋 ${message.senderName} (chính chủ tài khoản gõ tay)` : `👤 ${message.senderName}`;
+  out(`${prefix}${c.bold(`${who}:`)} ${message.text}${images}`);
 }
 
 // ------------------------------------------------------------------ main

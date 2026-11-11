@@ -33,7 +33,8 @@ const accountProfileSchema = z.object({
 });
 
 function createZalo(): Zalo {
-  return new Zalo({ selfListen: false, checkUpdate: false, logging: false });
+  // selfListen: the owner's own messages are needed for the `/qr` command in direct chats.
+  return new Zalo({ selfListen: true, checkUpdate: false, logging: false });
 }
 
 /** Logs in with the stored session; falls back to QR login (QR images are sent to Telegram). */
