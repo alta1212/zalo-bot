@@ -30,6 +30,8 @@ export interface ZaloGateway {
   /** Last `limit` messages of the thread (oldest first), excluding `excludeMsgId`. */
   getRecentMessages(thread: ThreadRef, limit: number, excludeMsgId: string): Promise<ChatMessage[]>;
   getGroupDirectory(groupId: string): Promise<GroupDirectory>;
+  /** Shows "… đang soạn tin" to the other people in the thread (lasts a few seconds on Zalo). */
+  sendTyping(thread: ThreadRef): Promise<void>;
   /** Sends a text message (optionally quoting `replyTo`) and records it in history. */
   sendText(thread: ThreadRef, message: OutgoingMessage, replyTo?: ChatMessage): Promise<void>;
   /** Sends an image with an optional caption and records it in history. */
@@ -102,6 +104,10 @@ export class ZcaGateway implements ZaloGateway {
       page = next;
     }
     return collected;
+  }
+
+  public async sendTyping(thread: ThreadRef): Promise<void> {
+    await this.api.sendTypingEvent(thread.id, threadTypeOf(thread));
   }
 
   public getGroupDirectory(groupId: string): Promise<GroupDirectory> {

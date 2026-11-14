@@ -184,6 +184,10 @@ class SimulatedGateway implements ZaloGateway {
     return this.directory;
   }
 
+  public async sendTyping(): Promise<void> {
+    // No typing indicator in simulation.
+  }
+
   public wasSentByBot(msgId: string): boolean {
     return this.sentIds.has(msgId);
   }

@@ -22,6 +22,9 @@ const log = childLogger("handlers");
 
 const TIME_ZONE = "Asia/Ho_Chi_Minh";
 const OVERLOAD_ALERT_INTERVAL_MS = 10 * 60_000;
+/** Zalo hides the typing indicator after a few seconds, so it is re-sent at this interval. */
+const TYPING_INTERVAL_MS = 4_000;
+const TYPING_ALERT_INTERVAL_MS = 10 * 60_000;
 const OVERLOAD_REPLY = "Bot đang quá tải, thử lại sau ít phút nhé 🙏";
 const ERROR_REPLY = "Xin lỗi, mình gặp lỗi khi xử lý tin nhắn này. Bạn thử lại sau nhé.";
 const EMPTY_REPLY = "Mình chưa có câu trả lời phù hợp, bạn nói rõ hơn được không?";
@@ -148,6 +151,7 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
   const startedAt = Date.now();
   const logCtx = { thread: message.thread, msgId: message.msgId, senderId: message.senderId };
   log.info(logCtx, "Processing message");
+  const stopTyping = startTyping(deps, gateway, message);
 
   try {
     const timings: Record<string, number> = {};
@@ -220,8 +224,39 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
       "Reply sent",
     );
   } catch (error: unknown) {
+    stopTyping();
     await handleFailure(deps, gateway, message, error);
+  } finally {
+    stopTyping();
   }
+}
+
+/**
+ * Sends the typing indicator now and every `TYPING_INTERVAL_MS` until the returned stop function
+ * is called. Failures never affect the reply; they are logged and reported to Telegram (throttled,
+ * since a broken endpoint would otherwise alert every few seconds).
+ */
+function startTyping(deps: MessageHandlerDeps, gateway: ZaloGateway, message: ChatMessage): () => void {
+  let stopped = false;
+  const send = (): void => {
+    if (stopped) return;
+    gateway.sendTyping(message.thread).catch(async (error: unknown) => {
+      const err = toError(error);
+      log.warn({ err, thread: message.thread, msgId: message.msgId }, "Failed to send typing indicator");
+      await deps.notifier.sendThrottled(
+        "zalo-typing",
+        `⚠️ Không gửi được trạng thái "đang soạn tin" (${message.thread.kind} ${message.thread.id}): ${err.message}`,
+        TYPING_ALERT_INTERVAL_MS,
+      );
+    });
+  };
+
+  send();
+  const timer = setInterval(send, TYPING_INTERVAL_MS);
+  return () => {
+    stopped = true;
+    clearInterval(timer);
+  };
 }
 
 async function loadThreadContext(gateway: ZaloGateway, message: ChatMessage): Promise<ThreadContext> {
@@ -268,6 +303,10 @@ async function handleFailure(
       `🚨 Gemini quá tải: mọi API key đều bị giới hạn (${error.models.join(" → ")}). Bot đang trả lời "quá tải" cho người dùng.`,
       OVERLOAD_ALERT_INTERVAL_MS,
     );
+  } else {
+    await deps.notifier.sendText(
+      `❗ Lỗi khi xử lý tin nhắn (${message.thread.kind} ${message.thread.id}, msgId ${message.msgId}) từ ${message.senderName}: ${err.message}`,
+    );
   }
 
   try {
@@ -277,6 +316,10 @@ async function handleFailure(
       message.thread.kind === "group" ? message : undefined,
     );
   } catch (sendError: unknown) {
-    log.error({ err: toError(sendError), thread: message.thread }, "Failed to send fallback reply");
+    const sendErr = toError(sendError);
+    log.error({ err: sendErr, thread: message.thread }, "Failed to send fallback reply");
+    await deps.notifier.sendText(
+      `❗ Không gửi được tin báo lỗi vào ${message.thread.kind} ${message.thread.id}: ${sendErr.message}`,
+    );
   }
 }
