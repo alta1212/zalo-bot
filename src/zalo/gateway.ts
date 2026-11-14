@@ -1,4 +1,13 @@
-import { ThreadType, type API, type Message, type SendMessageQuote, type MessageContent } from "zca-js";
+import {
+  ThreadType,
+  ZaloApiError,
+  type API,
+  type GetCloudMessageResponse,
+  type GroupMessage,
+  type Message,
+  type SendMessageQuote,
+  type MessageContent,
+} from "zca-js";
 import type { ChatMessage, OutgoingImage, OutgoingMessage, Person, ThreadRef } from "../types/index.js";
 import { childLogger } from "../logger/index.js";
 import { toError } from "../utils/index.js";
@@ -10,6 +19,8 @@ const log = childLogger("zalo.gateway");
 
 const RAW_CACHE_SIZE = 500;
 const SENT_IDS_SIZE = 300;
+/** Safety cap on cloud-history pagination (50 messages per page). */
+const MAX_CLOUD_PAGES = 3;
 
 /** The Zalo operations handlers need, independent of zca-js wire types. */
 export interface ZaloGateway {
@@ -54,19 +65,43 @@ export class ZcaGateway implements ZaloGateway {
   public async getRecentMessages(thread: ThreadRef, limit: number, excludeMsgId: string): Promise<ChatMessage[]> {
     if (thread.kind === "group") {
       try {
-        const response = await this.api.getGroupChatHistory(thread.id, limit + 1);
-        const messages = response.groupMsgs
+        const messages = (await this.fetchGroupCloudMessages(thread.id, limit + 1))
           .map((raw) => normalizeMessage(raw, this.self))
           .filter((m) => m.msgId !== excludeMsgId)
           .sort((a, b) => a.timestamp - b.timestamp)
           .slice(-limit);
         if (messages.length > 0) return messages;
       } catch (error: unknown) {
-        log.warn({ err: toError(error), groupId: thread.id }, "getGroupChatHistory failed, using local buffer");
+        log.warn({ err: toError(error), groupId: thread.id }, "getCloudMessage failed, using local buffer");
       }
     }
     const buffered = await this.history.recent(thread, limit + 1);
     return buffered.filter((m) => m.msgId !== excludeMsgId).slice(-limit);
+  }
+
+  /**
+   * Loads at least `count` group messages (newest first pages) from Zalo's cloud message service.
+   * Each page holds up to 50 messages; older pages are requested with the previous `lastMsgId`/`isOld`.
+   * Stops early when the server has nothing more (`hasMore = 0`, filtered/empty page, or error -69).
+   */
+  private async fetchGroupCloudMessages(groupId: string, count: number): Promise<GroupMessage[]> {
+    let page = await this.api.getCloudMessage(groupId);
+    const collected: GroupMessage[] = [...page.groupMsgs];
+
+    for (let i = 1; i < MAX_CLOUD_PAGES && collected.length < count && page.hasMore === 1 && page.lastMsgId; i++) {
+      let next: GetCloudMessageResponse;
+      try {
+        next = await this.api.getCloudMessage(groupId, page.lastMsgId, { isOld: page.isOld });
+      } catch (error: unknown) {
+        // -69 "Stop retry" = nothing more to load; keep what we already have.
+        if (error instanceof ZaloApiError && error.code === -69) break;
+        throw error;
+      }
+      if (next.groupMsgs.length === 0 && (next.isFiltered === 1 || next.lastMsgId === page.lastMsgId)) break;
+      collected.push(...next.groupMsgs);
+      page = next;
+    }
+    return collected;
   }
 
   public getGroupDirectory(groupId: string): Promise<GroupDirectory> {

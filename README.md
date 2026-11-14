@@ -112,9 +112,9 @@ Xem [`.env.example`](./.env.example). Thiếu/sai biến bắt buộc → app d�
 ## Ghi chú thiết kế
 
 ### Lịch sử tin nhắn
-`zca-js` 2.2.0 có `getGroupChatHistory` cho nhóm nhưng **không có API lịch sử theo từng cuộc trò chuyện 1-1** (`requestOldMessages` chỉ trả về một lô tin chung cho mọi cuộc chat). Vì vậy:
+`zca-js` 2.3.0 có `getCloudMessage` (lịch sử nhóm qua cloud message service, thay cho `getGroupChatHistory` đã hỏng 404) cho nhóm nhưng **không có API lịch sử theo từng cuộc trò chuyện 1-1** (`requestOldMessages` chỉ trả về một lô tin chung cho mọi cuộc chat). Vì vậy:
 
-- **Nhóm**: dùng `getGroupChatHistory(groupId, HISTORY_LIMIT)`; lỗi thì dùng buffer local.
+- **Nhóm**: dùng `getCloudMessage(groupId)` (tự phân trang theo `lastMsgId`/`isOld` nếu cần nhiều hơn 50 tin; chỉ thấy tin sau khi bot đăng nhập); lỗi hoặc rỗng thì dùng buffer local.
 - **Cá nhân**: dùng buffer Redis `zalo:history:{kind}:{threadId}` (giữ khoảng 2×`HISTORY_LIMIT` tin, TTL 14 ngày). Bot ghi mọi tin nhận được + câu trả lời của chính nó; khi listener kết nối thì nạp sẵn bằng `requestOldMessages`.
 
 ### Gemini key pool (`src/ai`)
