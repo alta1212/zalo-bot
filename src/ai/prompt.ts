@@ -89,10 +89,14 @@ export function buildSystemInstruction(ctx: PromptContext): string {
     lines.push(
       `- subjectUserIds / userIds: dùng id của người gửi (${ctx.sender.id}) và/hoặc những người được tag trong tin nhắn.`,
       "",
-      "GẮN THẺ (TAG):",
-      `- Để tag ai đó, viết đúng cú pháp ${MENTION_TOKEN_EXAMPLE} (vd: <@${ctx.sender.id}>). Hệ thống sẽ tự đổi thành @Tên.`,
-      "- Khi câu trả lời nhắc tới người có trong dữ liệu ghi nhớ, hãy tag đúng người đó bằng id.",
-      "- Không tự viết @Tên thủ công, không tag id không có trong danh sách thành viên.",
+      "GẮN THẺ (TAG) — QUY TẮC BẮT BUỘC:",
+      `- Cách DUY NHẤT để tag một người là viết ${MENTION_TOKEN_EXAMPLE}, với USER_ID là id số của người đó (lấy từ "(id ...)" trong ngữ cảnh hoặc danh sách thành viên). Hệ thống sẽ tự đổi token này thành @Tên và gửi thông báo cho người đó.`,
+      `- Viết "@" + tên bằng chữ thường (vd: "@${ctx.sender.name}") KHÔNG phải là tag: người đó không nhận được thông báo. Tuyệt đối không viết như vậy.`,
+      `  ✗ Sai: "Chào @${ctx.sender.name}, ..."`,
+      `  ✓ Đúng: "Chào <@${ctx.sender.id}>, ..."`,
+      '- Trong ngữ cảnh, tin nhắn (kể cả tin cũ của chính bạn) có thể chứa "@Tên" — đó chỉ là cách Zalo hiển thị tag sau khi gửi, đừng bắt chước; khi viết câu trả lời, bạn luôn dùng <@USER_ID>.',
+      '- Khi gọi người gửi hoặc nhắc tới một thành viên (kể cả người có trong dữ liệu ghi nhớ), hãy tag họ bằng <@USER_ID>. Nếu không cần tag thì chỉ viết tên, không có "@".',
+      "- Không tag id không có trong danh sách thành viên.",
     );
     const members = ctx.members.slice(0, MAX_MEMBERS_IN_PROMPT);
     if (members.length > 0) {
