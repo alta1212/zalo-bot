@@ -97,6 +97,7 @@ Xem [`.env.example`](./.env.example). Thiếu/sai biến bắt buộc → app d�
 | `GEMINI_FALLBACK_MODEL` | ✔ | | Flash-Lite, phải khác primary |
 | `GEMINI_KEY_COOLDOWN_MS` | | `60000` | Cooldown khi 429 không có `retryDelay` |
 | `GEMINI_REQUEST_TIMEOUT_MS` | | `60000` | Timeout mỗi request |
+| `GEMINI_THINKING_LEVEL` | | `low` | Mức thinking cho Gemini 3+ (`minimal`/`low`/`medium`/`high`); càng cao càng chậm. Model cũ bỏ qua |
 | `BOT_TRIGGER` | | `mention` | `mention` \| `always` (chỉ áp dụng cho nhóm) |
 | `BOT_NAMES` | | tên Zalo | Các tên gọi bot, không phân biệt dấu |
 | `HISTORY_LIMIT` | | `20` | Số tin nhắn ngữ cảnh |

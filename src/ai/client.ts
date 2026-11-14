@@ -1,4 +1,10 @@
-import { GoogleGenAI, type Content, type FunctionDeclaration, type GenerateContentResponse } from "@google/genai";
+import {
+  GoogleGenAI,
+  ThinkingLevel,
+  type Content,
+  type FunctionDeclaration,
+  type GenerateContentResponse,
+} from "@google/genai";
 import type { AppConfig } from "../config/index.js";
 import { childLogger } from "../logger/index.js";
 import { maskSecret, sleep } from "../utils/index.js";
@@ -50,7 +56,21 @@ export type GeminiClientConfig = Pick<
   | "GEMINI_FALLBACK_MODEL"
   | "GEMINI_KEY_COOLDOWN_MS"
   | "GEMINI_REQUEST_TIMEOUT_MS"
+  | "GEMINI_THINKING_LEVEL"
 >;
+
+const THINKING_LEVELS: Record<GeminiClientConfig["GEMINI_THINKING_LEVEL"], ThinkingLevel> = {
+  minimal: ThinkingLevel.MINIMAL,
+  low: ThinkingLevel.LOW,
+  medium: ThinkingLevel.MEDIUM,
+  high: ThinkingLevel.HIGH,
+};
+
+/** `thinkingLevel` exists from Gemini 3; older models (2.x) reject it and use `thinkingBudget`. */
+function supportsThinkingLevel(model: string): boolean {
+  const major = /^gemini-(\d+)/.exec(model)?.[1];
+  return major !== undefined && Number(major) >= 3;
+}
 
 type AttemptOutcome =
   | { readonly type: "success"; readonly response: AiResponse }
@@ -67,12 +87,14 @@ export class GeminiClient implements AiClient {
   private readonly sdkClients = new Map<string, GoogleGenAI>();
   private readonly models: readonly string[];
   private lastUsed: { model: string; key: string } | null = null;
+  private readonly thinkingLevel: ThinkingLevel;
 
   public constructor(private readonly config: GeminiClientConfig) {
     this.pool = new KeyPool(config.GEMINI_API_KEYS, config.GEMINI_KEY_COOLDOWN_MS);
     this.models = [config.GEMINI_PRIMARY_MODEL, config.GEMINI_FALLBACK_MODEL];
+    this.thinkingLevel = THINKING_LEVELS[config.GEMINI_THINKING_LEVEL];
     log.info(
-      { keys: config.GEMINI_API_KEYS.map(maskSecret), models: this.models },
+      { keys: config.GEMINI_API_KEYS.map(maskSecret), models: this.models, thinkingLevel: config.GEMINI_THINKING_LEVEL },
       "Gemini key pool initialised",
     );
   }
@@ -113,7 +135,9 @@ export class GeminiClient implements AiClient {
     const keyMask = maskSecret(state.key);
     for (let attempt = 0; ; attempt += 1) {
       try {
+        const callStartedAt = Date.now();
         const response = await this.callModel(state, request);
+        log.debug({ model: state.model, key: keyMask, ms: Date.now() - callStartedAt }, "Gemini call done");
         return { type: "success", response };
       } catch (raw: unknown) {
         const error = classifyGeminiError(raw);
@@ -166,6 +190,7 @@ export class GeminiClient implements AiClient {
       config: {
         systemInstruction: request.systemInstruction,
         temperature: request.temperature ?? 0.6,
+        ...(supportsThinkingLevel(state.model) ? { thinkingConfig: { thinkingLevel: this.thinkingLevel } } : {}),
         ...(request.tools.length > 0 ? { tools: [{ functionDeclarations: [...request.tools] }] } : {}),
       },
     });

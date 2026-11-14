@@ -32,6 +32,8 @@ const envSchema = z.object({
   GEMINI_FALLBACK_MODEL: requiredString("GEMINI_FALLBACK_MODEL"),
   GEMINI_KEY_COOLDOWN_MS: z.coerce.number().int().positive().default(60_000),
   GEMINI_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
+  /** Thinking level for Gemini 3+ models (higher = slower, more reasoning). Ignored for older models. */
+  GEMINI_THINKING_LEVEL: z.enum(["minimal", "low", "medium", "high"]).default("low"),
 
   BOT_TRIGGER: z.enum(["mention", "always"]).default("mention"),
   BOT_NAMES: z.string().default("").transform(csvList),

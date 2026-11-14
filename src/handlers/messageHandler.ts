@@ -150,16 +150,32 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
   log.info(logCtx, "Processing message");
 
   try {
-    const context = await loadThreadContext(gateway, message);
+    const timings: Record<string, number> = {};
+    const timed = async <T>(step: string, run: () => Promise<T>): Promise<T> => {
+      const stepStartedAt = Date.now();
+      try {
+        return await run();
+      } finally {
+        timings[step] = Date.now() - stepStartedAt;
+      }
+    };
+
+    // Group members and history are independent: load them in parallel.
+    const [context, recent] = await Promise.all([
+      timed("membersMs", () => loadThreadContext(gateway, message)),
+      timed("historyMs", () => gateway.getRecentMessages(message.thread, deps.config.HISTORY_LIMIT + 5, message.msgId)),
+    ]);
     // Only messages up to the triggering one: anything newer must not push it out of the "reply to" slot.
-    const history = (await gateway.getRecentMessages(message.thread, deps.config.HISTORY_LIMIT + 5, message.msgId))
+    const history = recent
       .filter((past) => past.timestamp <= message.timestamp)
       .slice(-deps.config.HISTORY_LIMIT);
     for (const past of history) if (!context.names.has(past.senderId)) context.names.set(past.senderId, past.senderName);
 
     const quote = resolveQuote(message, history);
     if (quote && !context.names.has(quote.ownerId)) context.names.set(quote.ownerId, quote.ownerName);
-    const inputs = await buildPromptInputs(history, message, quote, deps.config.MAX_CONTEXT_IMAGES);
+    const inputs = await timed("inputsMs", () =>
+      buildPromptInputs(history, message, quote, deps.config.MAX_CONTEXT_IMAGES),
+    );
 
     const resolveName = (id: string): string =>
       id === gateway.self.id ? `${gateway.self.name} (bạn)` : context.names.get(id) ?? id;
@@ -181,12 +197,26 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
       memory: deps.memory,
     });
 
-    const result = await runConversation(deps.ai, { systemInstruction, contents, executor });
+    const result = await timed("aiMs", () => runConversation(deps.ai, { systemInstruction, contents, executor }));
     const reply = renderReply(result.text.length > 0 ? result.text : EMPTY_REPLY, message.thread.kind, context.names);
-    await gateway.sendText(message.thread, reply, message.thread.kind === "group" ? message : undefined);
+    await timed("sendMs", () =>
+      gateway.sendText(message.thread, reply, message.thread.kind === "group" ? message : undefined),
+    );
 
     log.info(
-      { ...logCtx, model: result.model, steps: result.steps, tools: result.toolCalls, ms: Date.now() - startedAt },
+      {
+        ...logCtx,
+        model: result.model,
+        steps: result.steps,
+        tools: result.toolCalls,
+        historySize: history.length,
+        images:
+          inputs.current.images.length +
+          (inputs.current.quoted?.images.length ?? 0) +
+          inputs.history.reduce((n, m) => n + m.images.length, 0),
+        ...timings,
+        ms: Date.now() - startedAt,
+      },
       "Reply sent",
     );
   } catch (error: unknown) {
