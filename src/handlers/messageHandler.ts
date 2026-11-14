@@ -2,18 +2,22 @@ import {
   AllKeysExhaustedError,
   buildContents,
   buildSystemInstruction,
+  imageSearchToolDeclaration,
+  memoryToolDeclarations,
   runConversation,
   type AiClient,
 } from "../ai/index.js";
 import type { AppConfig } from "../config/index.js";
 import { fetchQrImage, formatVnd, parseQrCommand, QR_USAGE, type QrCommand } from "../commands/index.js";
 import type { MemoryStore } from "../rag/index.js";
+import type { ImageSearch } from "../search/index.js";
 import type { Notifier } from "../telegram/index.js";
 import type { ChatMessage, Person } from "../types/index.js";
 import type { HistoryStore, IncomingMessageHandler, ZaloGateway } from "../zalo/index.js";
 import { childLogger } from "../logger/index.js";
 import { KeyedSerialQueue, toError } from "../utils/index.js";
 import { renderReply } from "./mentions.js";
+import { createImageTool } from "./imageTools.js";
 import { createToolExecutor } from "./memoryTools.js";
 import { buildPromptInputs, resolveQuote } from "./promptInputs.js";
 import { shouldRespond } from "./trigger.js";
@@ -23,7 +27,7 @@ const log = childLogger("handlers");
 const TIME_ZONE = "Asia/Ho_Chi_Minh";
 const OVERLOAD_ALERT_INTERVAL_MS = 10 * 60_000;
 /** Zalo hides the typing indicator after a few seconds, so it is re-sent at this interval. */
-const TYPING_INTERVAL_MS = 4_000;
+const TYPING_INTERVAL_MS = 3_000;
 const TYPING_ALERT_INTERVAL_MS = 10 * 60_000;
 const OVERLOAD_REPLY = "Bot đang quá tải, thử lại sau ít phút nhé 🙏";
 const ERROR_REPLY = "Xin lỗi, mình gặp lỗi khi xử lý tin nhắn này. Bạn thử lại sau nhé.";
@@ -38,6 +42,8 @@ export interface MessageHandlerDeps {
   readonly memory: MemoryStore;
   readonly history: HistoryStore;
   readonly notifier: Notifier;
+  /** `null` disables the search_images tool. */
+  readonly imageSearch: ImageSearch | null;
 }
 
 interface ThreadContext {
@@ -190,22 +196,40 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
       members: context.members,
       now: new Date(),
       timeZone: TIME_ZONE,
+      imageSearch: deps.imageSearch !== null,
     });
     const contents = buildContents(inputs.history, inputs.current, resolveName, TIME_ZONE);
 
-    const executor = createToolExecutor({
-      thread: message.thread,
-      sender: context.sender,
-      mentioned: context.mentioned,
-      names: context.names,
-      memory: deps.memory,
-    });
+    const imageTool = createImageTool({ thread: message.thread, imageSearch: deps.imageSearch, notifier: deps.notifier });
+    const executor = {
+      ...createToolExecutor({
+        thread: message.thread,
+        sender: context.sender,
+        mentioned: context.mentioned,
+        names: context.names,
+        memory: deps.memory,
+      }),
+      searchImages: imageTool.searchImages,
+    };
+    const tools = deps.imageSearch ? [...memoryToolDeclarations, imageSearchToolDeclaration] : memoryToolDeclarations;
 
-    const result = await timed("aiMs", () => runConversation(deps.ai, { systemInstruction, contents, executor }));
+    const result = await timed("aiMs", () => runConversation(deps.ai, { systemInstruction, contents, executor, tools }));
     const reply = renderReply(result.text.length > 0 ? result.text : EMPTY_REPLY, message.thread.kind, context.names);
     await timed("sendMs", () =>
       gateway.sendText(message.thread, reply, message.thread.kind === "group" ? message : undefined),
     );
+    if (imageTool.images.length > 0) {
+      // The text reply is already out: an image failure is reported, not turned into an error reply.
+      try {
+        await timed("imagesMs", () => gateway.sendImages(message.thread, imageTool.images, ""));
+      } catch (error: unknown) {
+        const err = toError(error);
+        log.error({ ...logCtx, err, images: imageTool.images.length }, "Failed to send searched images");
+        await deps.notifier.sendText(
+          `❗ Không gửi được ${imageTool.images.length} ảnh tìm được vào ${message.thread.kind} ${message.thread.id}: ${err.message}`,
+        );
+      }
+    }
 
     log.info(
       {
@@ -213,6 +237,7 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
         model: result.model,
         steps: result.steps,
         tools: result.toolCalls,
+        sentImages: imageTool.images.length,
         historySize: history.length,
         images:
           inputs.current.images.length +

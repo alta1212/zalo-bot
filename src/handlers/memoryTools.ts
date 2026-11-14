@@ -12,6 +12,8 @@ export interface ToolExecutorContext {
   readonly memory: MemoryStore;
 }
 
+export type MemoryToolExecutor = Pick<ToolExecutor, "saveMemory" | "searchMemory">;
+
 const NOT_FOUND_MESSAGE = "Không tìm thấy thông tin";
 
 /**
@@ -19,7 +21,7 @@ const NOT_FOUND_MESSAGE = "Không tìm thấy thông tin";
  * Direct chats: memories are always about the sender only and tags are ignored.
  * Groups: subjects must be the sender, tagged users, or known members.
  */
-export function createToolExecutor(ctx: ToolExecutorContext): ToolExecutor {
+export function createToolExecutor(ctx: ToolExecutorContext): MemoryToolExecutor {
   const isGroup = ctx.thread.kind === "group";
   const nameOf = (id: string): string => ctx.names.get(id) ?? (id === ctx.sender.id ? ctx.sender.name : id);
   const allowedIds = new Set<string>([ctx.sender.id, ...ctx.mentioned.map((p) => p.id), ...ctx.names.keys()]);

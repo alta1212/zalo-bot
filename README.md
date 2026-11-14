@@ -11,7 +11,7 @@ Service Node.js + TypeScript dùng [`zca-js`](https://github.com/RFS-ADRENO/zca-
 - **Ngữ cảnh**: `HISTORY_LIMIT` tin nhắn gần nhất (kèm ảnh, tải về rồi gửi base64 cho model).
 - **Nhóm**: map id → tên thành viên (cache Redis có TTL), chỉ trả lời theo `BOT_TRIGGER`, tag đúng người khi nhắc tới họ.
 - **Cá nhân**: chỉ lưu/tra cứu thông tin của người gửi, không tag.
-- **Tools**: `save_memory`, `search_memory`.
+- **Tools**: `save_memory`, `search_memory`, `search_images` (tìm ảnh qua Tavily, gửi tối đa 4 ảnh sau câu trả lời; chỉ bật khi có `TAVILY_API_KEY`).
 - **Gemini key pool**: round-robin, cooldown theo từng (key, model), retry/backoff, fallback Flash → Flash-Lite, cảnh báo Telegram khi quá tải (tối đa 1 lần / 10 phút).
 
 ## Lệnh /qr và /qr-meme (không qua AI)
@@ -46,6 +46,7 @@ src/
   rag/        MemoryStore trên Upstash Redis
   commands/   lệnh không qua AI (/qr)
   web/        đọc nội dung link (chặn SSRF)
+  search/     tìm ảnh (Tavily) + tải ảnh kết quả (chặn SSRF, kiểm tra magic bytes)
   handlers/   điều phối xử lý tin nhắn (trigger, mention, tool executor)
   types/      type dùng chung
   utils/      helper (queue, throttle, mask secret, chuẩn hoá tiếng Việt)
@@ -103,6 +104,8 @@ Xem [`.env.example`](./.env.example). Thiếu/sai biến bắt buộc → app d�
 | `HISTORY_LIMIT` | | `20` | Số tin nhắn ngữ cảnh |
 | `GROUP_MEMBERS_CACHE_TTL_SEC` | | `600` | TTL cache thành viên nhóm |
 | `MAX_CONTEXT_IMAGES` | | `6` | Số ảnh tối đa gửi cho model |
+| `TAVILY_API_KEY` | | | API key Tavily cho tool `search_images`; để trống = tắt tìm ảnh |
+| `IMAGE_SEARCH_DAILY_LIMIT` | | `30` | Số lượt tìm ảnh tối đa mỗi ngày (giờ VN, đếm trên Redis) |
 | `ZALO_QR_MAX_ATTEMPTS` | | `10` | |
 | `ZALO_QR_PAUSE_MS` | | `900000` | |
 | `QR_API_URL` | | `https://nuoitanh.com/qr` | Endpoint ảnh QR cho lệnh `/qr` |
@@ -140,6 +143,9 @@ rag:{group|user}:{threadId}:user:{userId}   SET   recordId có userId là subjec
 ```
 
 Tìm kiếm: lọc theo index userId (nếu có) + chấm điểm theo từ khoá trên nội dung và tên subject (không phân biệt dấu tiếng Việt). Đây là tìm kiếm từ khoá, chưa dùng embedding: phù hợp quy mô ghi nhớ của từng nhóm. Nếu cần tìm theo ngữ nghĩa, có thể thay `MemoryStore.search` bằng Upstash Vector mà không phải sửa handler.
+
+### Tìm ảnh (`src/search`)
+Model gọi `search_images(query, count ≤ 4)` khi người dùng nhờ tìm/gửi ảnh. Bot gọi Tavily `/search` với `include_images`, tải song song các ảnh ứng viên (chặn SSRF qua mọi redirect, tối đa 5MB, chỉ nhận JPEG/PNG/WebP theo magic bytes), giữ tối đa 4 ảnh hợp lệ rồi gửi thành một tin ngay sau câu trả lời chữ. Mỗi lượt tìm tốn 1 credit Tavily; số lượt mỗi ngày bị giới hạn bởi `IMAGE_SEARCH_DAILY_LIMIT` (key Redis `imgsearch:count:YYYY-MM-DD`). Lỗi Tavily / hết lượt / gửi ảnh lỗi đều báo Telegram.
 
 ### Tag người dùng
 Model được yêu cầu viết `<@USER_ID>`; handler đổi thành `@Tên` kèm mention Zalo (pos/len). Id không có trong danh sách thành viên sẽ bị bỏ. Chat cá nhân chỉ hiển thị tên.

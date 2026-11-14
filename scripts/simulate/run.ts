@@ -24,6 +24,7 @@ import { createMessageHandler } from "../../src/handlers/index.js";
 import { setLogLevel } from "../../src/logger/index.js";
 import { MemoryStore, threadPrefix } from "../../src/rag/index.js";
 import { createRedisClient, type RedisClient } from "../../src/redis/index.js";
+import { TavilyImageSearch, type ImageSearch } from "../../src/search/index.js";
 import type { Notifier } from "../../src/telegram/index.js";
 import type { ChatMessage, MessageQuote, OutgoingImage, OutgoingMessage, Person, ThreadRef } from "../../src/types/index.js";
 import { extractUrls } from "../../src/zalo/normalize.js";
@@ -190,6 +191,10 @@ class SimulatedGateway implements ZaloGateway {
 
   public wasSentByBot(msgId: string): boolean {
     return this.sentIds.has(msgId);
+  }
+
+  public async sendImages(thread: ThreadRef, images: readonly OutgoingImage[], caption: string): Promise<void> {
+    for (const [index, image] of images.entries()) await this.sendImage(thread, image, index === 0 ? caption : "");
   }
 
   public async sendImage(thread: ThreadRef, image: OutgoingImage, caption: string): Promise<void> {
@@ -368,7 +373,7 @@ function printUserMessage(message: ChatMessage, prefix: string): void {
 
 async function runScenario(
   scenario: Scenario,
-  deps: { ai: PrintingAiClient; memory: MemoryStore; history: HistoryStore; redis: RedisClient },
+  deps: { ai: PrintingAiClient; memory: MemoryStore; history: HistoryStore; redis: RedisClient; imageSearch: ImageSearch | null },
   config: ReturnType<typeof loadConfig>,
   options: CliOptions,
   imageBaseUrl: string,
@@ -398,7 +403,14 @@ async function runScenario(
     printUserMessage(message, c.dim("   "));
   }
 
-  const handler = createMessageHandler({ config, ai: deps.ai, memory: deps.memory, history: deps.history, notifier: printingNotifier });
+  const handler = createMessageHandler({
+    config,
+    ai: deps.ai,
+    memory: deps.memory,
+    history: deps.history,
+    notifier: printingNotifier,
+    imageSearch: deps.imageSearch,
+  });
 
   try {
     for (const [index, turn] of scenario.turns.entries()) {
@@ -463,6 +475,14 @@ async function main(): Promise<void> {
     memory: new MemoryStore(redis),
     history: new HistoryStore(redis, Math.max(config.HISTORY_LIMIT * 2, 40)),
     redis,
+    imageSearch: config.TAVILY_API_KEY
+      ? new TavilyImageSearch({
+          apiKey: config.TAVILY_API_KEY,
+          redis,
+          dailyLimit: config.IMAGE_SEARCH_DAILY_LIMIT,
+          timeZone: "Asia/Ho_Chi_Minh",
+        })
+      : null,
   };
 
   try {

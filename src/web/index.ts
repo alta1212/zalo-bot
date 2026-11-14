@@ -1,2 +1,2 @@
-export { readLink, isPrivateAddress, BlockedUrlError } from "./linkReader.js";
+export { readLink, isPrivateAddress, BlockedUrlError, fetchFollowingRedirects } from "./linkReader.js";
 export type { LinkContent } from "./linkReader.js";

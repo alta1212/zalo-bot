@@ -5,7 +5,11 @@ import type { JsonObject } from "../types/index.js";
 export const TOOL_NAMES = {
   saveMemory: "save_memory",
   searchMemory: "search_memory",
+  searchImages: "search_images",
 } as const;
+
+/** Max images sent for one message (across all search_images calls). */
+export const MAX_SEARCH_IMAGES = 4;
 
 export type ToolName = (typeof TOOL_NAMES)[keyof typeof TOOL_NAMES];
 
@@ -21,10 +25,17 @@ export const searchMemoryArgsSchema = z.object({
 });
 export type SearchMemoryArgs = z.infer<typeof searchMemoryArgsSchema>;
 
+export const searchImagesArgsSchema = z.object({
+  query: z.string().trim().min(1).max(300),
+  count: z.coerce.number().int().min(1).max(MAX_SEARCH_IMAGES).default(MAX_SEARCH_IMAGES),
+});
+export type SearchImagesArgs = z.infer<typeof searchImagesArgsSchema>;
+
 /** Implemented by the handler layer, bound to the current thread + sender. */
 export interface ToolExecutor {
   saveMemory(args: SaveMemoryArgs): Promise<JsonObject>;
   searchMemory(args: SearchMemoryArgs): Promise<JsonObject>;
+  searchImages(args: SearchImagesArgs): Promise<JsonObject>;
 }
 
 export const memoryToolDeclarations: readonly FunctionDeclaration[] = [
@@ -75,6 +86,28 @@ export const memoryToolDeclarations: readonly FunctionDeclaration[] = [
   },
 ];
 
+export const imageSearchToolDeclaration: FunctionDeclaration = {
+  name: TOOL_NAMES.searchImages,
+  description:
+    `Tìm ảnh trên Internet và gửi vào cuộc trò chuyện (tối đa ${MAX_SEARCH_IMAGES} ảnh). ` +
+    "Chỉ gọi khi người dùng yêu cầu tìm / gửi / cho xem ảnh. Hệ thống tự gửi ảnh ngay sau câu trả lời của bạn.",
+  parametersJsonSchema: {
+    type: "object",
+    properties: {
+      query: {
+        type: "string",
+        description:
+          "Từ khoá tìm ảnh, cụ thể và mô tả rõ (vd: 'Goku Ultra Instinct', 'mèo Anh lông ngắn'). Dùng tên riêng tiếng Anh nếu là nhân vật / địa danh quốc tế.",
+      },
+      count: {
+        type: "integer",
+        description: `Số ảnh cần gửi, 1-${MAX_SEARCH_IMAGES}. Mặc định ${MAX_SEARCH_IMAGES} nếu người dùng không nói số lượng.`,
+      },
+    },
+    required: ["query"],
+  },
+};
+
 export type ToolDispatchResult =
   | { readonly ok: true; readonly name: ToolName; readonly response: JsonObject }
   | { readonly ok: false; readonly name: string; readonly response: JsonObject };
@@ -95,6 +128,11 @@ export async function dispatchToolCall(
       const parsed = searchMemoryArgsSchema.safeParse(rawArgs);
       if (!parsed.success) return invalidArgs(name, parsed.error);
       return { ok: true, name, response: await executor.searchMemory(parsed.data) };
+    }
+    case TOOL_NAMES.searchImages: {
+      const parsed = searchImagesArgsSchema.safeParse(rawArgs);
+      if (!parsed.success) return invalidArgs(name, parsed.error);
+      return { ok: true, name, response: await executor.searchImages(parsed.data) };
     }
     default:
       return { ok: false, name, response: { error: `Unknown tool: ${name}` } };

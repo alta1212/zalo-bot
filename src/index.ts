@@ -4,6 +4,7 @@ import { createMessageHandler } from "./handlers/index.js";
 import { logger, setLogLevel } from "./logger/index.js";
 import { MemoryStore } from "./rag/index.js";
 import { createRedisClient } from "./redis/index.js";
+import { TavilyImageSearch } from "./search/index.js";
 import { TelegramNotifier } from "./telegram/index.js";
 import { toError } from "./utils/index.js";
 import { GroupMemberService, HistoryStore, SessionStore, ZaloConnection } from "./zalo/index.js";
@@ -38,6 +39,15 @@ async function main(): Promise<void> {
   const history = new HistoryStore(redis, Math.max(config.HISTORY_LIMIT * 2, 40));
   const members = new GroupMemberService(redis, config.GROUP_MEMBERS_CACHE_TTL_SEC);
   const sessionStore = new SessionStore(redis);
+  const imageSearch = config.TAVILY_API_KEY
+    ? new TavilyImageSearch({
+        apiKey: config.TAVILY_API_KEY,
+        redis,
+        dailyLimit: config.IMAGE_SEARCH_DAILY_LIMIT,
+        timeZone: "Asia/Ho_Chi_Minh",
+      })
+    : null;
+  logger.info({ enabled: imageSearch !== null, dailyLimit: config.IMAGE_SEARCH_DAILY_LIMIT }, "Image search");
 
   const connection = new ZaloConnection({
     sessionStore,
@@ -47,7 +57,7 @@ async function main(): Promise<void> {
     qrMaxAttempts: config.ZALO_QR_MAX_ATTEMPTS,
     qrPauseMs: config.ZALO_QR_PAUSE_MS,
     logRawMessages: config.ZALO_LOG_RAW,
-    onMessage: createMessageHandler({ config, ai, memory, history, notifier }),
+    onMessage: createMessageHandler({ config, ai, memory, history, notifier, imageSearch }),
   });
 
   let shuttingDown = false;

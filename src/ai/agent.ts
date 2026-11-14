@@ -1,8 +1,8 @@
-import type { Content, Part } from "@google/genai";
+import type { Content, FunctionDeclaration, Part } from "@google/genai";
 import { childLogger } from "../logger/index.js";
 import { toError } from "../utils/index.js";
 import type { AiClient } from "./client.js";
-import { dispatchToolCall, memoryToolDeclarations, type ToolExecutor } from "./tools.js";
+import { dispatchToolCall, type ToolExecutor } from "./tools.js";
 
 const log = childLogger("ai.agent");
 
@@ -10,6 +10,8 @@ export interface ConversationInput {
   readonly systemInstruction: string;
   readonly contents: readonly Content[];
   readonly executor: ToolExecutor;
+  /** Function declarations offered to the model. */
+  readonly tools: readonly FunctionDeclaration[];
   readonly maxSteps?: number;
 }
 
@@ -38,7 +40,7 @@ export async function runConversation(client: AiClient, input: ConversationInput
       systemInstruction: input.systemInstruction,
       contents,
       // On the last step, withhold tools to force a final text answer.
-      tools: isLastStep ? [] : memoryToolDeclarations,
+      tools: isLastStep ? [] : input.tools,
     });
 
     if (response.functionCalls.length === 0) {

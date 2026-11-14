@@ -36,6 +36,8 @@ export interface ZaloGateway {
   sendText(thread: ThreadRef, message: OutgoingMessage, replyTo?: ChatMessage): Promise<void>;
   /** Sends an image with an optional caption and records it in history. */
   sendImage(thread: ThreadRef, image: OutgoingImage, caption: string): Promise<void>;
+  /** Sends several images in one message with an optional caption and records it in history. */
+  sendImages(thread: ThreadRef, images: readonly OutgoingImage[], caption: string): Promise<void>;
   /**
    * True if `msgId` was sent by the bot itself (selfListen echoes the bot's own sends back;
    * those must not be treated as messages typed by the account owner).
@@ -151,10 +153,15 @@ export class ZcaGateway implements ZaloGateway {
     });
   }
 
-  public async sendImage(thread: ThreadRef, image: OutgoingImage, caption: string): Promise<void> {
+  public sendImage(thread: ThreadRef, image: OutgoingImage, caption: string): Promise<void> {
+    return this.sendImages(thread, [image], caption);
+  }
+
+  public async sendImages(thread: ThreadRef, images: readonly OutgoingImage[], caption: string): Promise<void> {
+    if (images.length === 0) return;
     const content: MessageContent = {
       msg: caption,
-      attachments: {
+      attachments: images.map((image) => ({
         data: image.data,
         filename: image.filename,
         metadata: {
@@ -162,20 +169,21 @@ export class ZcaGateway implements ZaloGateway {
           ...(image.width !== undefined ? { width: image.width } : {}),
           ...(image.height !== undefined ? { height: image.height } : {}),
         },
-      },
+      })),
     };
     const result = await this.api.sendMessage(content, thread.id, threadTypeOf(thread));
     const ids = [result.message, ...result.attachment].flatMap((r) => (r ? [String(r.msgId)] : []));
     this.rememberSent(ids);
 
     const msgId = ids[0] ?? `local-${Date.now()}`;
+    const label = images.length > 1 ? `[${images.length} ảnh]` : "[ảnh]";
     await this.history.append({
       msgId,
       cliMsgId: msgId,
       thread,
       senderId: this.self.id,
       senderName: this.self.name,
-      text: caption ? `[ảnh] ${caption}` : "[ảnh]",
+      text: caption ? `${label} ${caption}` : label,
       imageUrls: [],
       links: [],
       mentions: [],

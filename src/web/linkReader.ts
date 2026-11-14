@@ -111,7 +111,8 @@ async function assertPublicUrl(raw: string): Promise<URL> {
 
 // ------------------------------------------------------------------ fetching
 
-async function fetchFollowingRedirects(start: string, signal: AbortSignal): Promise<{ response: Response; finalUrl: string }> {
+/** Fetches a public http(s) URL, re-checking every redirect hop against private/local addresses. */
+export async function fetchFollowingRedirects(start: string, signal: AbortSignal): Promise<{ response: Response; finalUrl: string }> {
   let current = start;
   for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
     const url = await assertPublicUrl(current);

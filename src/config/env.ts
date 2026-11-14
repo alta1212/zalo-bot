@@ -35,6 +35,15 @@ const envSchema = z.object({
   /** Thinking level for Gemini 3+ models (higher = slower, more reasoning). Ignored for older models. */
   GEMINI_THINKING_LEVEL: z.enum(["minimal", "low", "medium", "high"]).default("low"),
 
+  /** Tavily API key for the image search tool; image search is disabled when empty. */
+  TAVILY_API_KEY: z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  /** Max image searches per day (Asia/Ho_Chi_Minh), counted in Redis, to stay inside the Tavily quota. */
+  IMAGE_SEARCH_DAILY_LIMIT: z.coerce.number().int().positive().default(30),
+
   BOT_TRIGGER: z.enum(["mention", "always"]).default("mention"),
   BOT_NAMES: z.string().default("").transform(csvList),
   HISTORY_LIMIT: z.coerce.number().int().min(1).max(100).default(20),

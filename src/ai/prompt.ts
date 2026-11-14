@@ -39,6 +39,8 @@ export interface PromptContext {
   readonly members: readonly Person[];
   readonly now: Date;
   readonly timeZone: string;
+  /** Whether the search_images tool is available. */
+  readonly imageSearch: boolean;
 }
 
 /** Syntax the model must use to tag someone; converted to a real Zalo mention by the handler. */
@@ -72,6 +74,16 @@ export function buildSystemInstruction(ctx: PromptContext): string {
     "- Nếu search_memory không trả về kết quả → trả lời rằng không tìm thấy thông tin, KHÔNG được bịa.",
     "- Chỉ dựa vào dữ liệu trả về từ công cụ cho các thông tin đã ghi nhớ.",
   ];
+
+  if (ctx.imageSearch) {
+    lines.push(
+      "",
+      "TÌM ẢNH:",
+      "- Khi người dùng nhờ tìm / gửi / cho xem ảnh về một thứ gì đó → gọi search_images (tối đa 4 ảnh, theo số lượng người dùng yêu cầu).",
+      "- Ảnh tìm được sẽ được hệ thống tự gửi ngay sau câu trả lời của bạn: chỉ cần trả lời ngắn gọn (vd: \"Ảnh Goku Ultra Instinct đây nè\"), KHÔNG chèn link ảnh, không mô tả ảnh vì bạn không nhìn thấy chúng.",
+      "- Nếu công cụ báo không tìm được / hết lượt / lỗi → nói thật với người dùng, không bịa.",
+    );
+  }
 
   if (isGroup) {
     lines.push(
