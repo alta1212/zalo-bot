@@ -1,6 +1,6 @@
 # Zalo Bot
 
-Service Node.js + TypeScript dùng [`zca-js`](https://github.com/RFS-ADRENO/zca-js) để lắng nghe tin nhắn Zalo (cá nhân + nhóm), trả lời bằng Gemini (function calling) và lưu "trí nhớ" vào Upstash Redis.
+Service Node.js + TypeScript dùng [`zca-js`](https://github.com/RFS-ADRENO/zca-js) để lắng nghe tin nhắn Zalo (cá nhân + nhóm), trả lời bằng Codex (qua [`codex-as-api`](https://github.com/CHOAM-CO/codex-as-api), function calling) và lưu "trí nhớ" vào Upstash Redis.
 
 > Quy tắc code: xem [`AGENT.md`](./AGENT.md).
 
@@ -12,7 +12,7 @@ Service Node.js + TypeScript dùng [`zca-js`](https://github.com/RFS-ADRENO/zca-
 - **Nhóm**: map id → tên thành viên (cache Redis có TTL), chỉ trả lời theo `BOT_TRIGGER`, tag đúng người khi nhắc tới họ.
 - **Cá nhân**: chỉ lưu/tra cứu thông tin của người gửi, không tag.
 - **Tools**: `save_memory`, `search_memory`, `search_images` (tìm ảnh qua Tavily, gửi tối đa 4 ảnh sau câu trả lời; chỉ bật khi có `TAVILY_API_KEY`).
-- **Gemini key pool**: round-robin, cooldown theo từng (key, model), retry/backoff, fallback Flash → Flash-Lite, cảnh báo Telegram khi quá tải (tối đa 1 lần / 10 phút).
+- **Codex client**: gọi `/v1/chat/completions` của codex-as-api, retry/backoff, cooldown khi 429, fallback sang model dự phòng (tuỳ chọn), cảnh báo Telegram khi quá tải (tối đa 1 lần / 10 phút).
 
 ## Lệnh /qr và /qr-meme (không qua AI)
 
@@ -42,7 +42,7 @@ src/
   redis/      Upstash client + parse JSON có validate
   zalo/       login (session/QR), connection supervisor, gateway (history, members, send), normalise message
   telegram/   gửi ảnh QR + thông báo (GramJS)
-  ai/         Gemini client, key pool, error classes, tools, agent loop, prompt
+  ai/         Codex client (Chat Completions), error classes, tools, agent loop, prompt
   rag/        MemoryStore trên Upstash Redis
   commands/   lệnh không qua AI (/qr)
   web/        đọc nội dung link (chặn SSRF)
@@ -59,7 +59,7 @@ scripts/
 
 ## Chạy local
 
-Yêu cầu: Node.js ≥ 20, một database Upstash Redis, Gemini API key(s), Telegram API ID/HASH (https://my.telegram.org).
+Yêu cầu: Node.js ≥ 20, một database Upstash Redis, một tài khoản ChatGPT dùng được Codex (Plus/Pro/Team), Telegram API ID/HASH (https://my.telegram.org).
 
 ```bash
 npm install
@@ -93,12 +93,14 @@ Xem [`.env.example`](./.env.example). Thiếu/sai biến bắt buộc → app d�
 | `TELEGRAM_SESSION` | ✔ | | String session (GramJS) của tài khoản gửi |
 | `TELEGRAM_TARGET_PHONE` | ✔ | | SĐT nhận QR/cảnh báo (vd `+84901234567`) |
 | `UPSTASH_REDIS_REST_URL`, `UPSTASH_REDIS_REST_TOKEN` | ✔ | | |
-| `GEMINI_API_KEYS` | ✔ | | `key1,key2,...` (trim, bỏ rỗng, bỏ trùng, ≥ 1 key) |
-| `GEMINI_PRIMARY_MODEL` | ✔ | | Flash |
-| `GEMINI_FALLBACK_MODEL` | ✔ | | Flash-Lite, phải khác primary |
-| `GEMINI_KEY_COOLDOWN_MS` | | `60000` | Cooldown khi 429 không có `retryDelay` |
-| `GEMINI_REQUEST_TIMEOUT_MS` | | `60000` | Timeout mỗi request |
-| `GEMINI_THINKING_LEVEL` | | `low` | Mức thinking cho Gemini 3+ (`minimal`/`low`/`medium`/`high`); càng cao càng chậm. Model cũ bỏ qua |
+| `CODEX_BASE_URL` | | | Để trống = bot tự chạy codex-as-api bên trong. Điền URL (có `/v1`) nếu muốn dùng server ngoài |
+| `CODEX_PORT` | | `18080` | Cổng codex-as-api nhúng (chỉ nghe `127.0.0.1`); `0` = ngẫu nhiên |
+| `CODEX_API_KEY` | | | Gửi dạng `Authorization: Bearer`; codex-as-api không kiểm tra |
+| `CODEX_PRIMARY_MODEL` | | `gpt-5.5` | Xem `GET /v1/models` |
+| `CODEX_FALLBACK_MODEL` | | | Model dự phòng (tuỳ chọn), phải khác primary |
+| `CODEX_COOLDOWN_MS` | | `60000` | Cooldown model khi 429 không có `Retry-After` |
+| `CODEX_REQUEST_TIMEOUT_MS` | | `90000` | Timeout mỗi request |
+| `CODEX_REASONING_EFFORT` | | `low` | `low`/`medium`/`high`/`xhigh`; càng cao càng chậm |
 | `BOT_TRIGGER` | | `mention` | `mention` \| `always` (chỉ áp dụng cho nhóm) |
 | `BOT_NAMES` | | tên Zalo | Các tên gọi bot, không phân biệt dấu |
 | `HISTORY_LIMIT` | | `20` | Số tin nhắn ngữ cảnh |
@@ -121,17 +123,23 @@ Xem [`.env.example`](./.env.example). Thiếu/sai biến bắt buộc → app d�
 - **Nhóm**: dùng `getCloudMessage(groupId)` (tự phân trang theo `lastMsgId`/`isOld` nếu cần nhiều hơn 50 tin; chỉ thấy tin sau khi bot đăng nhập); lỗi hoặc rỗng thì dùng buffer local.
 - **Cá nhân**: dùng buffer Redis `zalo:history:{kind}:{threadId}` (giữ khoảng 2×`HISTORY_LIMIT` tin, TTL 14 ngày). Bot ghi mọi tin nhận được + câu trả lời của chính nó; khi listener kết nối thì nạp sẵn bằng `requestOldMessages`.
 
-### Gemini key pool (`src/ai`)
-- Trạng thái riêng cho từng `(key, model)`: `{ key, model, cooldownUntil }`; chọn key theo round-robin, bỏ qua key đang cooldown.
-- `429` → cooldown (ưu tiên `RetryInfo.retryDelay`) → thử key tiếp theo ngay.
-- `500/502/503/504/408`, timeout, lỗi mạng → retry tối đa 2 lần trên cùng key (500ms → 1500ms) rồi chuyển key.
-- `400` → không retry, trả lỗi. `401/403` → loại key khỏi pool (mọi model) tới khi restart.
-- Primary hết key khả dụng → chuyển sang fallback model; fallback cũng hết → `AllKeysExhaustedError` → bot trả lời "Bot đang quá tải…" và cảnh báo Telegram (≤ 1 lần / 10 phút).
-- Retry nội bộ của SDK bị tắt (`retryOptions.attempts = 1`) để mọi logic retry nằm ở một chỗ.
-- Mỗi bước function calling gọi lại `generate()` nên có thể dùng key/model khác bước trước.
-- Log chỉ hiển thị key dạng mask `AIza…abcd`.
+### Codex client (`src/ai`)
+- Gọi `POST {CODEX_BASE_URL}/chat/completions` (OpenAI-compatible) bằng `fetch`, không dùng SDK. Ảnh gửi dạng `image_url` data URI base64; tools dạng `{ type: "function", function }`.
+- `429` → cooldown model (ưu tiên header `Retry-After`) → chuyển model dự phòng.
+- `5xx/408`, timeout, lỗi mạng → retry tối đa 2 lần (500ms → 1500ms) rồi chuyển model.
+- `400/404/422` → không retry, trả lỗi. `401/403` → thường do login Codex hết hạn → chuyển model, log lỗi.
+- Mọi model đều không dùng được → `AllModelsExhaustedError` → bot trả lời "Bot đang quá tải…" và cảnh báo Telegram (≤ 1 lần / 10 phút).
+- Mỗi bước function calling gọi lại `generate()` nên có thể dùng model khác bước trước.
 
-Primary model cũng chuyển sang fallback khi mọi key gặp lỗi tạm thời kéo dài (5xx), không chỉ khi gặp 429.
+### codex-as-api nhúng (`src/codex`)
+Mặc định (`CODEX_BASE_URL` trống) bot tự chạy codex-as-api ngay trong process (`createApp()` của package `codex-as-api`, chỉ nghe `127.0.0.1:CODEX_PORT`), không cần server riêng:
+
+1. Khởi động: nếu thiếu `auth.json` (`~/.codex-as-api/auth.json`) thì khôi phục từ Redis key `codex:auth`.
+2. Chưa đăng nhập → tạo **device code** và gửi qua Telegram: mở `https://auth.openai.com/codex/device`, đăng nhập ChatGPT (Plus/Pro/Team), nhập mã. Bot chờ tới khi đăng nhập xong mới login Zalo. Hết hạn → gửi mã mới; 3 mã không ai dùng → nghỉ 15 phút.
+3. Đăng nhập xong → lưu `auth.json` (base64) vào Redis. Mỗi 5 phút: token được refresh thì lưu lại; mất đăng nhập thì chạy lại bước 2.
+4. Kiểm tra `CODEX_PRIMARY_MODEL`/`CODEX_FALLBACK_MODEL` có trong `GET /v1/models` của tài khoản, thiếu thì cảnh báo Telegram.
+
+Admin key cho `/auth/*` được sinh ngẫu nhiên mỗi lần chạy (hoặc lấy `CODEX_AS_API_ADMIN_KEY` nếu có). `auth.json` chứa refresh token ChatGPT, nên giữ Redis an toàn như với session Zalo.
 
 ### Trí nhớ (`src/rag`)
 Mọi key được tách theo thread, không bao giờ truy vấn chéo:

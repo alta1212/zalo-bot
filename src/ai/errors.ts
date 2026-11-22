@@ -1,4 +1,3 @@
-import { ApiError } from "@google/genai";
 import { z } from "zod";
 
 /** Base class for every error produced by the AI module. */
@@ -8,12 +7,12 @@ export abstract class AiError extends Error {
 
 export type AiErrorKind = "rate_limited" | "transient" | "bad_request" | "auth" | "exhausted" | "unknown";
 
-/** HTTP 429 — the key is out of quota for this model. */
+/** HTTP 429 — the account is out of quota for this model. */
 export class RateLimitError extends AiError {
   public readonly kind = "rate_limited" as const;
   public constructor(
     message: string,
-    /** Server-suggested wait (from `RetryInfo.retryDelay`), if present. */
+    /** Server-suggested wait (from `Retry-After`), if present. */
     public readonly retryDelayMs: number | null,
   ) {
     super(message);
@@ -21,7 +20,7 @@ export class RateLimitError extends AiError {
   }
 }
 
-/** HTTP 500/503, timeouts and network failures — worth retrying on the same key. */
+/** HTTP 5xx, timeouts and network failures — worth retrying. */
 export class TransientAiError extends AiError {
   public readonly kind = "transient" as const;
   public constructor(message: string, public readonly status: number | null) {
@@ -30,7 +29,7 @@ export class TransientAiError extends AiError {
   }
 }
 
-/** HTTP 400 — the request itself is invalid; never retried. */
+/** HTTP 400/404/422 — the request itself is invalid; never retried. */
 export class BadRequestError extends AiError {
   public readonly kind = "bad_request" as const;
   public constructor(message: string) {
@@ -39,7 +38,7 @@ export class BadRequestError extends AiError {
   }
 }
 
-/** HTTP 401/403 — key is invalid or blocked; it is removed from the pool until restart. */
+/** HTTP 401/403 — credentials rejected (e.g. the Codex login expired). */
 export class AuthError extends AiError {
   public readonly kind = "auth" as const;
   public constructor(message: string, public readonly status: number) {
@@ -59,62 +58,56 @@ export class UnknownAiError extends AiError {
 
 export interface ExhaustedAttempt {
   readonly model: string;
-  readonly keyMask: string;
-  readonly reason: AiErrorKind | "cooldown" | "disabled";
+  readonly reason: AiErrorKind | "cooldown";
 }
 
-/** Every key for both the primary and the fallback model is rate limited / unavailable. */
-export class AllKeysExhaustedError extends AiError {
+/** Both the primary and the fallback model are rate limited / unavailable. */
+export class AllModelsExhaustedError extends AiError {
   public readonly kind = "exhausted" as const;
   public constructor(public readonly models: readonly string[], public readonly attempts: readonly ExhaustedAttempt[]) {
-    super(`All Gemini API keys are exhausted for models: ${models.join(", ")}`);
-    this.name = "AllKeysExhaustedError";
+    super(`All Codex models are unavailable: ${models.join(", ")}`);
+    this.name = "AllModelsExhaustedError";
   }
 }
 
 const apiErrorBodySchema = z.object({
-  error: z.object({
-    code: z.number().optional(),
-    message: z.string().optional(),
-    status: z.string().optional(),
-    details: z
-      .array(z.looseObject({ "@type": z.string().optional(), retryDelay: z.string().optional() }))
-      .optional(),
-  }),
+  error: z.union([
+    z.string(),
+    z.looseObject({ message: z.string().optional(), type: z.string().optional(), code: z.unknown().optional() }),
+  ]),
 });
 
-/** Parses durations like "34s", "1.5s", "250ms" into milliseconds. */
-export function parseDurationMs(value: string): number | null {
-  const match = /^(\d+(?:\.\d+)?)(ms|s)$/.exec(value.trim());
-  if (!match?.[1] || !match[2]) return null;
-  const amount = Number.parseFloat(match[1]);
-  if (!Number.isFinite(amount)) return null;
-  return Math.ceil(match[2] === "ms" ? amount : amount * 1000);
-}
-
-interface ParsedApiError {
-  readonly message: string;
-  readonly retryDelayMs: number | null;
-}
-
-function parseApiErrorMessage(raw: string): ParsedApiError {
-  let body: unknown;
+function extractMessage(raw: string): string {
   try {
-    body = JSON.parse(raw);
-  } catch {
-    return { message: raw, retryDelayMs: null };
-  }
-  const parsed = apiErrorBodySchema.safeParse(body);
-  if (!parsed.success) return { message: raw, retryDelayMs: null };
-
-  let retryDelayMs: number | null = null;
-  for (const detail of parsed.data.error.details ?? []) {
-    if (detail.retryDelay) {
-      retryDelayMs = parseDurationMs(detail.retryDelay);
-      if (retryDelayMs !== null) break;
+    const parsed = apiErrorBodySchema.safeParse(JSON.parse(raw));
+    if (parsed.success) {
+      const { error } = parsed.data;
+      const message = typeof error === "string" ? error : error.message;
+      if (message) return message;
     }
+  } catch {
+    // not JSON
   }
-  return { message: parsed.data.error.message ?? raw, retryDelayMs };
+  return raw.slice(0, 500) || "(empty body)";
+}
+
+/** Parses a `Retry-After` header (seconds or HTTP date) into milliseconds. */
+export function parseRetryAfterMs(value: string | null, now: number = Date.now()): number | null {
+  if (!value) return null;
+  const seconds = Number(value);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.ceil(seconds * 1000);
+  const date = Date.parse(value);
+  return Number.isNaN(date) ? null : Math.max(0, date - now);
+}
+
+/** Maps a non-2xx HTTP response from the Chat Completions endpoint to a typed `AiError`. */
+export function errorFromResponse(status: number, body: string, retryAfter: string | null): AiError {
+  const message = `HTTP ${status}: ${extractMessage(body)}`;
+  if (status === 429) return new RateLimitError(message, parseRetryAfterMs(retryAfter));
+  if (status === 401 || status === 403) return new AuthError(message, status);
+  if (status === 400 || status === 404 || status === 422) return new BadRequestError(message);
+  if (status === 408 || status >= 500) return new TransientAiError(message, status);
+  return new UnknownAiError(message, status);
 }
 
 const NETWORK_ERROR_CODES = new Set([
@@ -143,22 +136,9 @@ function isNetworkOrTimeoutError(error: Error): boolean {
   return /timed? ?out|aborted/i.test(error.message);
 }
 
-/** Maps any error thrown by the Gemini SDK to a typed `AiError`. */
-export function classifyGeminiError(error: unknown): AiError {
+/** Maps any thrown value to a typed `AiError`. */
+export function classifyAiError(error: unknown): AiError {
   if (error instanceof AiError) return error;
-
-  if (error instanceof ApiError) {
-    const { message, retryDelayMs } = parseApiErrorMessage(error.message);
-    const status = error.status;
-    if (status === 429) return new RateLimitError(message, retryDelayMs);
-    if (status === 401 || status === 403) return new AuthError(message, status);
-    if (status === 400) return new BadRequestError(message);
-    if (status === 408 || status === 500 || status === 502 || status === 503 || status === 504) {
-      return new TransientAiError(message, status);
-    }
-    return new UnknownAiError(message, status);
-  }
-
   if (error instanceof Error) {
     if (isNetworkOrTimeoutError(error)) return new TransientAiError(error.message, null);
     return new UnknownAiError(error.message, null);

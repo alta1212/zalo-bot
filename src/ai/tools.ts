@@ -1,4 +1,4 @@
-import type { FunctionDeclaration } from "@google/genai";
+import type { ToolDeclaration } from "./messages.js";
 import { z } from "zod";
 import type { JsonObject } from "../types/index.js";
 
@@ -38,13 +38,13 @@ export interface ToolExecutor {
   searchImages(args: SearchImagesArgs): Promise<JsonObject>;
 }
 
-export const memoryToolDeclarations: readonly FunctionDeclaration[] = [
+export const memoryToolDeclarations: readonly ToolDeclaration[] = [
   {
     name: TOOL_NAMES.saveMemory,
     description:
       "Lưu (ghi nhớ) một thông tin khi người dùng yêu cầu bot nhớ điều gì đó. " +
       "Chỉ gọi khi người dùng rõ ràng muốn bot ghi nhớ. Thông tin được lưu riêng cho cuộc trò chuyện hiện tại.",
-    parametersJsonSchema: {
+    parameters: {
       type: "object",
       properties: {
         content: {
@@ -67,7 +67,7 @@ export const memoryToolDeclarations: readonly FunctionDeclaration[] = [
     description:
       "Tìm thông tin đã được ghi nhớ trước đó trong cuộc trò chuyện hiện tại. " +
       "Gọi khi người dùng hỏi về điều đã được nhờ nhớ, hoặc hỏi thông tin về một người.",
-    parametersJsonSchema: {
+    parameters: {
       type: "object",
       properties: {
         query: {
@@ -86,12 +86,12 @@ export const memoryToolDeclarations: readonly FunctionDeclaration[] = [
   },
 ];
 
-export const imageSearchToolDeclaration: FunctionDeclaration = {
+export const imageSearchToolDeclaration: ToolDeclaration = {
   name: TOOL_NAMES.searchImages,
   description:
     `Tìm ảnh trên Internet và gửi vào cuộc trò chuyện (tối đa ${MAX_SEARCH_IMAGES} ảnh). ` +
     "Chỉ gọi khi người dùng yêu cầu tìm / gửi / cho xem ảnh. Hệ thống tự gửi ảnh ngay sau câu trả lời của bạn.",
-  parametersJsonSchema: {
+  parameters: {
     type: "object",
     properties: {
       query: {

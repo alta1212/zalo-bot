@@ -1,249 +1,252 @@
-import {
-  GoogleGenAI,
-  ThinkingLevel,
-  type Content,
-  type FunctionDeclaration,
-  type GenerateContentResponse,
-} from "@google/genai";
+import { z } from "zod";
 import type { AppConfig } from "../config/index.js";
 import { childLogger } from "../logger/index.js";
-import { maskSecret, sleep } from "../utils/index.js";
+import { sleep } from "../utils/index.js";
 import {
-  AllKeysExhaustedError,
+  AllModelsExhaustedError,
   BadRequestError,
   RateLimitError,
-  classifyGeminiError,
+  classifyAiError,
+  errorFromResponse,
   type AiError,
   type ExhaustedAttempt,
 } from "./errors.js";
-import { KeyPool, type KeyState } from "./keyPool.js";
+import type { AssistantMessage, LlmMessage, ToolDeclaration } from "./messages.js";
 
 const log = childLogger("ai");
 
-/** Delays between retries of a transient error on the same key. */
+/** Delays between retries of a transient error on the same model. */
 const TRANSIENT_BACKOFF_MS: readonly number[] = [500, 1500];
 
 export interface AiFunctionCall {
-  readonly id: string | null;
+  readonly id: string;
   readonly name: string;
   readonly args: Record<string, unknown>;
 }
 
 export interface AiRequest {
   readonly systemInstruction: string;
-  readonly contents: readonly Content[];
-  readonly tools: readonly FunctionDeclaration[];
-  readonly temperature?: number;
+  readonly messages: readonly LlmMessage[];
+  readonly tools: readonly ToolDeclaration[];
 }
 
 export interface AiResponse {
   readonly text: string;
   readonly functionCalls: readonly AiFunctionCall[];
-  /** The model turn, to be appended to `contents` for the next function-calling step. */
-  readonly modelContent: Content;
+  /** The assistant turn, to be appended to `messages` for the next function-calling step. */
+  readonly assistantMessage: AssistantMessage;
   readonly model: string;
-  readonly keyMask: string;
 }
 
 export interface AiClient {
   generate(request: AiRequest): Promise<AiResponse>;
 }
 
-export type GeminiClientConfig = Pick<
+export type CodexClientConfig = Pick<
   AppConfig,
-  | "GEMINI_API_KEYS"
-  | "GEMINI_PRIMARY_MODEL"
-  | "GEMINI_FALLBACK_MODEL"
-  | "GEMINI_KEY_COOLDOWN_MS"
-  | "GEMINI_REQUEST_TIMEOUT_MS"
-  | "GEMINI_THINKING_LEVEL"
+  | "CODEX_BASE_URL"
+  | "CODEX_API_KEY"
+  | "CODEX_PRIMARY_MODEL"
+  | "CODEX_FALLBACK_MODEL"
+  | "CODEX_COOLDOWN_MS"
+  | "CODEX_REQUEST_TIMEOUT_MS"
+  | "CODEX_REASONING_EFFORT"
 >;
 
-const THINKING_LEVELS: Record<GeminiClientConfig["GEMINI_THINKING_LEVEL"], ThinkingLevel> = {
-  minimal: ThinkingLevel.MINIMAL,
-  low: ThinkingLevel.LOW,
-  medium: ThinkingLevel.MEDIUM,
-  high: ThinkingLevel.HIGH,
-};
+const chatResponseSchema = z.object({
+  model: z.string().optional(),
+  choices: z
+    .array(
+      z.object({
+        finish_reason: z.string().nullish(),
+        message: z.object({
+          content: z.string().nullish(),
+          tool_calls: z
+            .array(
+              z.object({
+                id: z.string(),
+                function: z.object({ name: z.string(), arguments: z.string().nullish() }),
+              }),
+            )
+            .nullish(),
+        }),
+      }),
+    )
+    .min(1),
+});
 
-/** `thinkingLevel` exists from Gemini 3; older models (2.x) reject it and use `thinkingBudget`. */
-function supportsThinkingLevel(model: string): boolean {
-  const major = /^gemini-(\d+)/.exec(model)?.[1];
-  return major !== undefined && Number(major) >= 3;
+const argsSchema = z.record(z.string(), z.unknown());
+
+function parseArgs(raw: string | null | undefined): Record<string, unknown> {
+  if (!raw) return {};
+  try {
+    const parsed = argsSchema.safeParse(JSON.parse(raw));
+    return parsed.success ? parsed.data : {};
+  } catch {
+    return {};
+  }
 }
 
 type AttemptOutcome =
   | { readonly type: "success"; readonly response: AiResponse }
-  | { readonly type: "next_key"; readonly reason: AiError["kind"] };
+  | { readonly type: "next_model"; readonly reason: AiError["kind"] };
 
 /**
- * Gemini client with a key pool:
- *   primary model (all usable keys, round-robin) → fallback model (same) → AllKeysExhaustedError.
- * 429 → cooldown key, try next key. 5xx/timeout/network → retry same key ×2 with backoff, then next key.
- * 400 → throw immediately. 401/403 → disable key until restart, try next key.
+ * Client for a codex-as-api server (OpenAI-compatible Chat Completions):
+ *   primary model → fallback model (if configured) → AllModelsExhaustedError.
+ * 429 → cooldown model, try next. 5xx/timeout/network → retry same model ×2 with backoff, then next.
+ * 400 → throw immediately. 401/403 → next model (usually means the Codex login expired).
  */
-export class GeminiClient implements AiClient {
-  private readonly pool: KeyPool;
-  private readonly sdkClients = new Map<string, GoogleGenAI>();
+export class CodexClient implements AiClient {
   private readonly models: readonly string[];
-  private lastUsed: { model: string; key: string } | null = null;
-  private readonly thinkingLevel: ThinkingLevel;
+  private readonly cooldownUntil = new Map<string, number>();
+  private readonly endpoint: string;
 
-  public constructor(private readonly config: GeminiClientConfig) {
-    this.pool = new KeyPool(config.GEMINI_API_KEYS, config.GEMINI_KEY_COOLDOWN_MS);
-    this.models = [config.GEMINI_PRIMARY_MODEL, config.GEMINI_FALLBACK_MODEL];
-    this.thinkingLevel = THINKING_LEVELS[config.GEMINI_THINKING_LEVEL];
+  /** `baseUrl` overrides `CODEX_BASE_URL` (used for the embedded codex-as-api). */
+  public constructor(
+    private readonly config: CodexClientConfig,
+    baseUrl?: string,
+  ) {
+    this.models = config.CODEX_FALLBACK_MODEL
+      ? [config.CODEX_PRIMARY_MODEL, config.CODEX_FALLBACK_MODEL]
+      : [config.CODEX_PRIMARY_MODEL];
+    this.endpoint = `${(baseUrl ?? config.CODEX_BASE_URL ?? "http://127.0.0.1:18080/v1").replace(/\/+$/, "")}/chat/completions`;
     log.info(
-      { keys: config.GEMINI_API_KEYS.map(maskSecret), models: this.models, thinkingLevel: config.GEMINI_THINKING_LEVEL },
-      "Gemini key pool initialised",
+      { endpoint: this.endpoint, models: this.models, reasoningEffort: config.CODEX_REASONING_EFFORT },
+      "Codex client initialised",
     );
   }
 
   public async generate(request: AiRequest): Promise<AiResponse> {
     const exhausted: ExhaustedAttempt[] = [];
 
-    for (const [modelIndex, model] of this.models.entries()) {
-      if (modelIndex > 0) {
-        log.warn({ from: this.models[modelIndex - 1], to: model }, "Primary model has no usable key, switching model");
+    for (const [index, model] of this.models.entries()) {
+      if (index > 0) log.warn({ from: this.models[index - 1], to: model }, "Switching to fallback model");
+      if ((this.cooldownUntil.get(model) ?? 0) > Date.now()) {
+        exhausted.push({ model, reason: "cooldown" });
+        continue;
       }
-      const tried = new Set<string>();
-
-      for (;;) {
-        const selection = this.pool.next(model, tried);
-        for (const skip of selection.skipped) {
-          if (!exhausted.some((a) => a.model === model && a.keyMask === skip.keyMask)) {
-            exhausted.push({ model, keyMask: skip.keyMask, reason: skip.reason });
-          }
-        }
-        const state = selection.state;
-        if (!state) break;
-        tried.add(state.key);
-        this.logSwitch(state);
-
-        const outcome = await this.attemptWithRetries(state, request);
-        if (outcome.type === "success") return outcome.response;
-        exhausted.push({ model, keyMask: maskSecret(state.key), reason: outcome.reason });
-      }
+      const outcome = await this.attemptWithRetries(model, request);
+      if (outcome.type === "success") return outcome.response;
+      exhausted.push({ model, reason: outcome.reason });
     }
 
-    const error = new AllKeysExhaustedError(this.models, exhausted);
+    const error = new AllModelsExhaustedError(this.models, exhausted);
     log.error({ attempts: exhausted }, error.message);
     throw error;
   }
 
-  private async attemptWithRetries(state: KeyState, request: AiRequest): Promise<AttemptOutcome> {
-    const keyMask = maskSecret(state.key);
+  private async attemptWithRetries(model: string, request: AiRequest): Promise<AttemptOutcome> {
     for (let attempt = 0; ; attempt += 1) {
       try {
-        const callStartedAt = Date.now();
-        const response = await this.callModel(state, request);
-        log.debug({ model: state.model, key: keyMask, ms: Date.now() - callStartedAt }, "Gemini call done");
+        const startedAt = Date.now();
+        const response = await this.callModel(model, request);
+        log.debug({ model, ms: Date.now() - startedAt }, "Codex call done");
         return { type: "success", response };
       } catch (raw: unknown) {
-        const error = classifyGeminiError(raw);
-        const ctx = { model: state.model, key: keyMask, attempt: attempt + 1, err: error.message };
+        const error = classifyAiError(raw);
+        const ctx = { model, attempt: attempt + 1, err: error.message };
 
         switch (error.kind) {
           case "rate_limited": {
             const retryDelayMs = error instanceof RateLimitError ? error.retryDelayMs : null;
-            const cooldownMs = this.pool.cooldown(state, retryDelayMs);
-            log.warn({ ...ctx, cooldownMs }, "Gemini key rate limited (429), cooling down and switching key");
-            return { type: "next_key", reason: error.kind };
+            const cooldownMs = retryDelayMs !== null && retryDelayMs > 0 ? retryDelayMs : this.config.CODEX_COOLDOWN_MS;
+            this.cooldownUntil.set(model, Date.now() + cooldownMs);
+            log.warn({ ...ctx, cooldownMs }, "Codex model rate limited (429), cooling down");
+            return { type: "next_model", reason: error.kind };
           }
           case "transient": {
             const delay = TRANSIENT_BACKOFF_MS[attempt];
             if (delay !== undefined) {
-              log.warn({ ...ctx, retryInMs: delay }, "Transient Gemini error, retrying same key");
+              log.warn({ ...ctx, retryInMs: delay }, "Transient Codex error, retrying");
               await sleep(delay);
               continue;
             }
-            log.warn(ctx, "Transient Gemini error persisted, switching key");
-            return { type: "next_key", reason: error.kind };
+            log.warn(ctx, "Transient Codex error persisted, switching model");
+            return { type: "next_model", reason: error.kind };
           }
           case "auth": {
-            this.pool.disable(state.key);
-            log.error(
-              { ...ctx, activeKeys: this.pool.activeKeyCount },
-              "Gemini key rejected (401/403), removed from pool until restart",
-            );
-            return { type: "next_key", reason: error.kind };
+            log.error(ctx, "Codex rejected credentials (401/403) — check the codex-as-api login");
+            return { type: "next_model", reason: error.kind };
           }
           case "bad_request": {
-            log.error(ctx, "Gemini rejected the request (400), not retrying");
+            log.error(ctx, "Codex rejected the request (400), not retrying");
             throw error;
           }
           case "unknown":
           case "exhausted": {
-            log.error(ctx, "Unexpected Gemini error, switching key");
-            return { type: "next_key", reason: error.kind };
+            log.error(ctx, "Unexpected Codex error, switching model");
+            return { type: "next_model", reason: error.kind };
           }
         }
       }
     }
   }
 
-  private async callModel(state: KeyState, request: AiRequest): Promise<AiResponse> {
-    const client = this.sdkFor(state.key);
-    const response: GenerateContentResponse = await client.models.generateContent({
-      model: state.model,
-      contents: [...request.contents],
-      config: {
-        systemInstruction: request.systemInstruction,
-        temperature: request.temperature ?? 0.6,
-        ...(supportsThinkingLevel(state.model) ? { thinkingConfig: { thinkingLevel: this.thinkingLevel } } : {}),
-        ...(request.tools.length > 0 ? { tools: [{ functionDeclarations: [...request.tools] }] } : {}),
+  private async callModel(model: string, request: AiRequest): Promise<AiResponse> {
+    const body = {
+      model,
+      messages: [{ role: "system", content: request.systemInstruction }, ...request.messages],
+      reasoning_effort: this.config.CODEX_REASONING_EFFORT,
+      ...(request.tools.length > 0
+        ? {
+            tools: request.tools.map((tool) => ({
+              type: "function",
+              function: { name: tool.name, description: tool.description, parameters: tool.parameters },
+            })),
+          }
+        : {}),
+    };
+
+    const res = await fetch(this.endpoint, {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        authorization: `Bearer ${this.config.CODEX_API_KEY ?? "unused"}`,
       },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(this.config.CODEX_REQUEST_TIMEOUT_MS),
     });
+    const raw = await res.text();
+    if (!res.ok) throw errorFromResponse(res.status, raw, res.headers.get("retry-after"));
 
-    const candidate = response.candidates?.[0];
-    const modelContent: Content = candidate?.content ?? { role: "model", parts: [] };
-    if (!modelContent.role) modelContent.role = "model";
+    let json: unknown;
+    try {
+      json = JSON.parse(raw);
+    } catch {
+      throw new BadRequestError(`Codex returned non-JSON response: ${raw.slice(0, 200)}`);
+    }
+    const parsed = chatResponseSchema.safeParse(json);
+    if (!parsed.success) throw new BadRequestError(`Unexpected Codex response shape: ${raw.slice(0, 200)}`);
 
-    const functionCalls: AiFunctionCall[] = (response.functionCalls ?? [])
-      .filter((call): call is typeof call & { name: string } => typeof call.name === "string")
-      .map((call) => ({ id: call.id ?? null, name: call.name, args: call.args ?? {} }));
+    const choice = parsed.data.choices[0];
+    if (!choice) throw new BadRequestError("Codex returned no choices");
+    const text = choice.message.content ?? "";
+    const toolCalls = choice.message.tool_calls ?? [];
+    const functionCalls: AiFunctionCall[] = toolCalls.map((call) => ({
+      id: call.id,
+      name: call.function.name,
+      args: parseArgs(call.function.arguments),
+    }));
 
-    // Join text parts ourselves: `response.text` warns via console when function calls are present.
-    const text = (modelContent.parts ?? [])
-      .filter((part) => typeof part.text === "string" && part.thought !== true)
-      .map((part) => part.text ?? "")
-      .join("");
     if (functionCalls.length === 0 && text.trim().length === 0) {
-      const reason = candidate?.finishReason ?? response.promptFeedback?.blockReason ?? "EMPTY";
-      throw new BadRequestError(`Gemini returned an empty response (reason: ${String(reason)})`);
+      throw new BadRequestError(`Codex returned an empty response (reason: ${choice.finish_reason ?? "EMPTY"})`);
     }
 
-    return { text, functionCalls, modelContent, model: state.model, keyMask: maskSecret(state.key) };
-  }
+    const assistantMessage: AssistantMessage = {
+      role: "assistant",
+      content: text.length > 0 ? text : null,
+      ...(toolCalls.length > 0
+        ? {
+            tool_calls: toolCalls.map((call) => ({
+              id: call.id,
+              type: "function" as const,
+              function: { name: call.function.name, arguments: call.function.arguments ?? "{}" },
+            })),
+          }
+        : {}),
+    };
 
-  private sdkFor(key: string): GoogleGenAI {
-    let client = this.sdkClients.get(key);
-    if (!client) {
-      client = new GoogleGenAI({
-        apiKey: key,
-        httpOptions: {
-          timeout: this.config.GEMINI_REQUEST_TIMEOUT_MS,
-          // Retries are handled by this client so that 429s rotate keys instead of waiting.
-          retryOptions: { attempts: 1 },
-        },
-      });
-      this.sdkClients.set(key, client);
-    }
-    return client;
-  }
-
-  private logSwitch(state: KeyState): void {
-    const previous = this.lastUsed;
-    if (previous && previous.model === state.model && previous.key === state.key) return;
-    log.info(
-      {
-        model: state.model,
-        key: maskSecret(state.key),
-        previousModel: previous?.model ?? null,
-        previousKey: previous ? maskSecret(previous.key) : null,
-      },
-      previous && previous.model !== state.model ? "Gemini model switched" : "Gemini key switched",
-    );
-    this.lastUsed = { model: state.model, key: state.key };
+    return { text, functionCalls, assistantMessage, model };
   }
 }

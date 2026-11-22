@@ -1,6 +1,6 @@
 import {
-  AllKeysExhaustedError,
-  buildContents,
+  AllModelsExhaustedError,
+  buildMessages,
   buildSystemInstruction,
   imageSearchToolDeclaration,
   memoryToolDeclarations,
@@ -198,7 +198,7 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
       timeZone: TIME_ZONE,
       imageSearch: deps.imageSearch !== null,
     });
-    const contents = buildContents(inputs.history, inputs.current, resolveName, TIME_ZONE);
+    const messages = buildMessages(inputs.history, inputs.current, resolveName, TIME_ZONE);
 
     const imageTool = createImageTool({ thread: message.thread, imageSearch: deps.imageSearch, notifier: deps.notifier });
     const executor = {
@@ -213,7 +213,7 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
     };
     const tools = deps.imageSearch ? [...memoryToolDeclarations, imageSearchToolDeclaration] : memoryToolDeclarations;
 
-    const result = await timed("aiMs", () => runConversation(deps.ai, { systemInstruction, contents, executor, tools }));
+    const result = await timed("aiMs", () => runConversation(deps.ai, { systemInstruction, messages, executor, tools }));
     const reply = renderReply(result.text.length > 0 ? result.text : EMPTY_REPLY, message.thread.kind, context.names);
     await timed("sendMs", () =>
       gateway.sendText(message.thread, reply, message.thread.kind === "group" ? message : undefined),
@@ -319,13 +319,13 @@ async function handleFailure(
   error: unknown,
 ): Promise<void> {
   const err = toError(error);
-  const overloaded = error instanceof AllKeysExhaustedError;
+  const overloaded = error instanceof AllModelsExhaustedError;
   log.error({ err, thread: message.thread, msgId: message.msgId, overloaded }, "Failed to handle message");
 
   if (overloaded) {
     await deps.notifier.sendThrottled(
-      "gemini-exhausted",
-      `🚨 Gemini quá tải: mọi API key đều bị giới hạn (${error.models.join(" → ")}). Bot đang trả lời "quá tải" cho người dùng.`,
+      "ai-exhausted",
+      `🚨 Codex quá tải / lỗi: mọi model đều không dùng được (${error.models.join(" → ")}) — kiểm tra codex-as-api (quota/login). Bot đang trả lời "quá tải" cho người dùng.`,
       OVERLOAD_ALERT_INTERVAL_MS,
     );
   } else {

@@ -25,15 +25,35 @@ const envSchema = z.object({
   UPSTASH_REDIS_REST_URL: z.url(),
   UPSTASH_REDIS_REST_TOKEN: requiredString("UPSTASH_REDIS_REST_TOKEN"),
 
-  GEMINI_API_KEYS: requiredString("GEMINI_API_KEYS")
-    .transform(csvList)
-    .pipe(z.array(z.string()).min(1, "GEMINI_API_KEYS must contain at least one key")),
-  GEMINI_PRIMARY_MODEL: requiredString("GEMINI_PRIMARY_MODEL"),
-  GEMINI_FALLBACK_MODEL: requiredString("GEMINI_FALLBACK_MODEL"),
-  GEMINI_KEY_COOLDOWN_MS: z.coerce.number().int().positive().default(60_000),
-  GEMINI_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(60_000),
-  /** Thinking level for Gemini 3+ models (higher = slower, more reasoning). Ignored for older models. */
-  GEMINI_THINKING_LEVEL: z.enum(["minimal", "low", "medium", "high"]).default("low"),
+  /**
+   * Base URL (with `/v1`) of an external codex-as-api server. Empty → the bot runs codex-as-api
+   * itself on 127.0.0.1:CODEX_PORT and logs in with a device code sent to Telegram.
+   */
+  CODEX_BASE_URL: z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) => (value ? value : undefined))
+    .pipe(z.url().optional()),
+  /** Port of the embedded codex-as-api (127.0.0.1 only); 0 = random free port. */
+  CODEX_PORT: z.coerce.number().int().min(0).max(65535).default(18080),
+  /** Sent as `Authorization: Bearer …`; codex-as-api does not check it, but a proxy in front might. */
+  CODEX_API_KEY: z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  CODEX_PRIMARY_MODEL: z.string().trim().min(1).default("gpt-5.5"),
+  /** Optional model used when the primary one is rate limited / failing. */
+  CODEX_FALLBACK_MODEL: z
+    .string()
+    .trim()
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  CODEX_COOLDOWN_MS: z.coerce.number().int().positive().default(60_000),
+  CODEX_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(90_000),
+  /** Reasoning effort (higher = slower, more reasoning). */
+  CODEX_REASONING_EFFORT: z.enum(["low", "medium", "high", "xhigh"]).default("low"),
 
   /** Tavily API key for the image search tool; image search is disabled when empty. */
   TAVILY_API_KEY: z
@@ -86,8 +106,8 @@ export function loadConfig(source: NodeJS.ProcessEnv = process.env): AppConfig {
     });
     throw new ConfigError(issues);
   }
-  if (result.data.GEMINI_PRIMARY_MODEL === result.data.GEMINI_FALLBACK_MODEL) {
-    throw new ConfigError(["GEMINI_FALLBACK_MODEL must differ from GEMINI_PRIMARY_MODEL"]);
+  if (result.data.CODEX_PRIMARY_MODEL === result.data.CODEX_FALLBACK_MODEL) {
+    throw new ConfigError(["CODEX_FALLBACK_MODEL must differ from CODEX_PRIMARY_MODEL"]);
   }
   return result.data;
 }

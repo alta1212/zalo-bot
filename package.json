@@ -1,7 +1,7 @@
 {
   "name": "zalo-bot",
   "version": "1.0.0",
-  "description": "Zalo listener bot: zca-js + Gemini function calling + Upstash Redis memory",
+  "description": "Zalo listener bot: zca-js + Codex (codex-as-api) function calling + Upstash Redis memory",
   "main": "dist/index.js",
   "scripts": {
     "dev": "tsx watch src/index.ts",
@@ -14,9 +14,9 @@
   "license": "UNLICENSED",
   "type": "module",
   "dependencies": {
-    "@google/genai": "~2.32.0",
     "@upstash/redis": "^1.41.0",
     "big-integer": "^1.6.52",
+    "codex-as-api": "^1.0.1",
     "dotenv": "^18.0.10",
     "pino": "^10.4.0",
     "telegram": "^2.26.22",

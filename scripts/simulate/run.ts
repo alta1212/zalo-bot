@@ -1,12 +1,12 @@
 /**
  * Giả lập hội thoại Zalo (không kết nối Zalo) chạy qua đúng pipeline thật:
- * trigger → lịch sử + ảnh → Gemini (key pool) → tools (Upstash Redis) → render mention.
+ * trigger → lịch sử + ảnh → Codex (codex-as-api) → tools (Upstash Redis) → render mention.
  *
  *   npm run simulate                 # chạy tất cả kịch bản
  *   npm run simulate -- group        # chỉ kịch bản "group"
  *   npm run simulate -- --prompt     # in prompt đầy đủ ở MỌI lượt (mặc định chỉ lượt đầu)
  *   npm run simulate -- --keep       # giữ lại dữ liệu test trong Redis
- *   npm run simulate -- --delay=15   # nghỉ 15s giữa các lượt (tránh 429 khi dùng free tier)
+ *   npm run simulate -- --delay=15   # nghỉ 15s giữa các lượt (tránh 429)
  *
  * Dữ liệu ghi vào Redis dùng threadId "sim-<timestamp>" riêng và được xoá khi chạy xong.
  * Không gửi gì lên Telegram (notifier giả chỉ in ra màn hình).
@@ -17,8 +17,8 @@ import { extname, join, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stdout } from "node:process";
 import type { AddressInfo } from "node:net";
-import type { Content, Part } from "@google/genai";
-import { GeminiClient, type AiClient, type AiRequest, type AiResponse } from "../../src/ai/index.js";
+import { CodexClient, type AiClient, type AiRequest, type AiResponse, type LlmMessage } from "../../src/ai/index.js";
+import { EmbeddedCodex } from "../../src/codex/embedded.js";
 import { loadConfig, ConfigError } from "../../src/config/index.js";
 import { createMessageHandler } from "../../src/handlers/index.js";
 import { setLogLevel } from "../../src/logger/index.js";
@@ -96,22 +96,25 @@ async function startImageServer(): Promise<{ server: Server; baseUrl: string }> 
 
 // ------------------------------------------------------------------ printing AI client
 
-function describeParts(parts: readonly Part[]): string[] {
-  return parts.map((part) => {
-    if (part.text !== undefined) return part.text;
-    if (part.inlineData) {
-      const kb = Math.round(((part.inlineData.data?.length ?? 0) * 3) / 4 / 1024);
-      return c.magenta(`[🖼  ảnh ${part.inlineData.mimeType ?? "?"} ~${kb}KB]`);
+function describeMessage(message: LlmMessage): string[] {
+  if (message.role === "tool") return [c.yellow(`[tool result ${message.tool_call_id}] ${message.content}`)];
+  if (message.role === "assistant") {
+    const lines = message.content !== null ? [message.content] : [];
+    for (const call of message.tool_calls ?? []) {
+      lines.push(c.yellow(`[tool_call ${call.function.name} ${call.function.arguments}]`));
     }
-    if (part.functionCall) return c.yellow(`[functionCall ${part.functionCall.name} ${JSON.stringify(part.functionCall.args)}]`);
-    if (part.functionResponse) {
-      return c.yellow(`[functionResponse ${part.functionResponse.name} ${JSON.stringify(part.functionResponse.response)}]`);
-    }
-    return "[part]";
+    return lines;
+  }
+  if (typeof message.content === "string") return [message.content];
+  return message.content.map((part) => {
+    if (part.type === "text") return part.text;
+    const match = /^data:([^;]+);base64,(.*)$/.exec(part.image_url.url);
+    const kb = Math.round(((match?.[2]?.length ?? 0) * 3) / 4 / 1024);
+    return c.magenta(`[🖼  ảnh ${match?.[1] ?? "?"} ~${kb}KB]`);
   });
 }
 
-/** Wraps the real Gemini client and prints prompt, tool calls and results for each step. */
+/** Wraps the real AI client and prints prompt, tool calls and results for each step. */
 class PrintingAiClient implements AiClient {
   public printPromptForNextTurn = true;
   private step = 0;
@@ -126,12 +129,12 @@ class PrintingAiClient implements AiClient {
   public async generate(request: AiRequest): Promise<AiResponse> {
     this.step += 1;
     if (this.step === 1 && this.printPromptForNextTurn) this.printPrompt(request);
-    if (this.step > 1) this.printToolResults(request.contents);
+    if (this.step > 1) this.printToolResults(request.messages);
 
     const started = Date.now();
     const response = await this.inner.generate(request);
     const ms = Date.now() - started;
-    out(c.dim(`   ⚙️  bước ${this.step}: ${response.model} · key ${response.keyMask} · ${ms}ms`));
+    out(c.dim(`   ⚙️  bước ${this.step}: ${response.model} · ${ms}ms`));
     for (const call of response.functionCalls) {
       out(c.yellow(`   🔧 gọi tool ${call.name}(${JSON.stringify(call.args)})`));
     }
@@ -141,22 +144,24 @@ class PrintingAiClient implements AiClient {
   private printPrompt(request: AiRequest): void {
     out(c.dim("   ┌─ SYSTEM INSTRUCTION " + "─".repeat(50)));
     for (const line of request.systemInstruction.split("\n")) out(c.dim(`   │ ${line}`));
-    out(c.dim("   ├─ CONTENTS " + "─".repeat(59)));
-    for (const content of request.contents) {
-      out(c.dim(`   │ [${content.role ?? "?"}]`));
-      for (const text of describeParts(content.parts ?? [])) {
+    out(c.dim("   ├─ MESSAGES " + "─".repeat(59)));
+    for (const message of request.messages) {
+      out(c.dim(`   │ [${message.role}]`));
+      for (const text of describeMessage(message)) {
         for (const line of text.split("\n")) out(`   │   ${line}`);
       }
     }
     out(c.dim("   └" + "─".repeat(70)));
   }
 
-  private printToolResults(contents: readonly Content[]): void {
-    const last = contents[contents.length - 1];
-    for (const part of last?.parts ?? []) {
-      if (part.functionResponse) {
-        out(c.yellow(`   ↩️  kết quả ${part.functionResponse.name}: ${JSON.stringify(part.functionResponse.response)}`));
-      }
+  private printToolResults(messages: readonly LlmMessage[]): void {
+    const results: LlmMessage[] = [];
+    for (let i = messages.length - 1; i >= 0 && messages[i]?.role === "tool"; i -= 1) {
+      const message = messages[i];
+      if (message) results.unshift(message);
+    }
+    for (const message of results) {
+      if (message.role === "tool") out(c.yellow(`   ↩️  kết quả ${message.tool_call_id}: ${message.content}`));
     }
   }
 }
@@ -389,7 +394,7 @@ async function runScenario(
   out();
   out(c.bold(`════ Kịch bản "${scenario.name}" (${scenario.threadKind === "group" ? "nhóm" : "chat riêng"}: ${scenario.threadName}) ════`));
   out(c.dim(scenario.description));
-  out(c.dim(`BOT_TRIGGER=${config.BOT_TRIGGER} · model ${config.GEMINI_PRIMARY_MODEL} → ${config.GEMINI_FALLBACK_MODEL} · threadId ${runId}`));
+  out(c.dim(`BOT_TRIGGER=${config.BOT_TRIGGER} · model ${config.CODEX_PRIMARY_MODEL}${config.CODEX_FALLBACK_MODEL ? ` → ${config.CODEX_FALLBACK_MODEL}` : ""} · threadId ${runId}`));
   out();
   out(c.dim("── Lịch sử có sẵn ──"));
 
@@ -469,9 +474,15 @@ async function main(): Promise<void> {
 
   const redis = createRedisClient(config);
   await redis.ping();
+  // Port 0: don't collide with a running bot's embedded codex-as-api. Login codes are printed, not sent.
+  const codex = config.CODEX_BASE_URL ? null : new EmbeddedCodex({ port: 0, redis, notifier: printingNotifier });
+  if (codex) {
+    await codex.start();
+    await codex.ensureLoggedIn();
+  }
   const { server, baseUrl } = await startImageServer();
   const deps = {
-    ai: new PrintingAiClient(new GeminiClient(config)),
+    ai: new PrintingAiClient(new CodexClient(config, codex?.baseUrl)),
     memory: new MemoryStore(redis),
     history: new HistoryStore(redis, Math.max(config.HISTORY_LIMIT * 2, 40)),
     redis,
@@ -489,6 +500,7 @@ async function main(): Promise<void> {
     for (const scenario of selected) await runScenario(scenario, deps, config, options, baseUrl);
   } finally {
     server.close();
+    await codex?.stop();
   }
   out();
 }

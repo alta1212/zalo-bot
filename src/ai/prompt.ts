@@ -1,4 +1,4 @@
-import type { Content, Part } from "@google/genai";
+import type { ContentPart, LlmMessage } from "./messages.js";
 import type {
   ChatMessage,
   MessageQuote,
@@ -131,65 +131,72 @@ export function buildSystemInstruction(ctx: PromptContext): string {
 }
 
 /**
- * Converts history + the current message into Gemini `contents`.
- * Messages from the bot become `model` turns; everything else becomes `user` turns.
+ * Converts history + the current message into Chat Completions `messages`.
+ * Messages from the bot become `assistant` turns; everything else becomes `user` turns.
  * Consecutive turns with the same role are merged.
  */
-export function buildContents(
+export function buildMessages(
   history: readonly PromptMessage[],
   current: PromptMessage,
   resolveName: (userId: string) => string,
   timeZone: string,
-): Content[] {
-  const contents: Content[] = [];
+): LlmMessage[] {
+  type Turn = { role: "user" | "assistant"; parts: ContentPart[] };
+  const turns: Turn[] = [];
   const all = [...history, current];
+  const imagePart = (image: PromptImage): ContentPart => ({
+    type: "image_url",
+    image_url: { url: `data:${image.mimeType};base64,${image.base64}` },
+  });
 
   for (const [index, entry] of all.entries()) {
     const isCurrent = index === all.length - 1;
-    const role = entry.message.isSelf ? "model" : "user";
-    const parts: Part[] = [];
+    const role = entry.message.isSelf ? "assistant" : "user";
+    const parts: ContentPart[] = [];
 
-    if (role === "model") {
-      parts.push({ text: entry.message.text });
+    if (role === "assistant") {
+      parts.push({ type: "text", text: entry.message.text });
     } else {
       const prefix = isCurrent
         ? ">>> TIN NHẮN CẦN TRẢ LỜI (tin đã tag/gọi bạn):\n"
         : "";
       parts.push({
+        type: "text",
         text:
           prefix +
           formatMessageLine(entry.message, resolveName, timeZone, !isCurrent),
       });
-      for (const image of entry.images) {
-        parts.push({
-          inlineData: { mimeType: image.mimeType, data: image.base64 },
-        });
-      }
+      for (const image of entry.images) parts.push(imagePart(image));
       if (isCurrent && entry.quoted) {
-        parts.push({ text: formatQuoteBlock(entry.quoted, resolveName) });
-        for (const image of entry.quoted.images) {
-          parts.push({
-            inlineData: { mimeType: image.mimeType, data: image.base64 },
-          });
-        }
+        parts.push({ type: "text", text: formatQuoteBlock(entry.quoted, resolveName) });
+        for (const image of entry.quoted.images) parts.push(imagePart(image));
       }
       if (isCurrent) {
         for (const link of entry.links ?? [])
-          parts.push({ text: formatLinkBlock(link) });
+          parts.push({ type: "text", text: formatLinkBlock(link) });
       }
     }
 
-    const last = contents[contents.length - 1];
-    if (last && last.role === role && last.parts) {
+    const last = turns[turns.length - 1];
+    if (last && last.role === role) {
       last.parts.push(...parts);
     } else {
-      contents.push({ role, parts });
+      turns.push({ role, parts });
     }
   }
 
-  // Gemini expects the conversation to start with a user turn.
-  if (contents[0]?.role === "model") contents.shift();
-  return contents;
+  // Keep the conversation starting with a user turn.
+  if (turns[0]?.role === "assistant") turns.shift();
+  return turns.map((turn): LlmMessage =>
+    turn.role === "assistant"
+      ? {
+          role: "assistant",
+          content: turn.parts
+            .map((part) => (part.type === "text" ? part.text : ""))
+            .join("\n"),
+        }
+      : { role: "user", content: turn.parts },
+  );
 }
 
 export function formatMessageLine(

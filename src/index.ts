@@ -1,4 +1,5 @@
-import { GeminiClient } from "./ai/index.js";
+import { CodexClient } from "./ai/index.js";
+import { EmbeddedCodex } from "./codex/embedded.js";
 import { ConfigError, loadConfig, type AppConfig } from "./config/index.js";
 import { createMessageHandler } from "./handlers/index.js";
 import { logger, setLogLevel } from "./logger/index.js";
@@ -33,7 +34,17 @@ async function main(): Promise<void> {
   logger.info("Connected to Upstash Redis");
 
   const notifier = new TelegramNotifier(config);
-  const ai = new GeminiClient(config);
+  // No external server configured → run codex-as-api inside this process and log in via Telegram.
+  const codex = config.CODEX_BASE_URL ? null : new EmbeddedCodex({ port: config.CODEX_PORT, redis, notifier });
+  if (codex) {
+    await codex.start();
+    await codex.ensureLoggedIn();
+    codex.startWatching();
+    await codex.checkModels(
+      config.CODEX_FALLBACK_MODEL ? [config.CODEX_PRIMARY_MODEL, config.CODEX_FALLBACK_MODEL] : [config.CODEX_PRIMARY_MODEL],
+    );
+  }
+  const ai = new CodexClient(config, codex?.baseUrl);
   const memory = new MemoryStore(redis);
   // Keep a little more than HISTORY_LIMIT so the context is still full after filtering.
   const history = new HistoryStore(redis, Math.max(config.HISTORY_LIMIT * 2, 40));
@@ -66,6 +77,7 @@ async function main(): Promise<void> {
     shuttingDown = true;
     logger.info({ signal }, "Shutting down");
     connection.stop();
+    void codex?.stop();
     void notifier.disconnect().finally(() => process.exit(0));
     setTimeout(() => process.exit(0), 5_000).unref();
   };

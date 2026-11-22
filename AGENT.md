@@ -19,7 +19,8 @@ src/
   config/        # load + validate env (zod)
   zalo/          # QR login, session persist/restore, listener, zca-js API wrappers
   telegram/      # send QR image + status notifications
-  ai/            # Gemini client, key pool + retry/fallback, tools (function calling), prompt building
+  ai/            # Codex client (codex-as-api, Chat Completions) + retry/fallback, tools (function calling), prompt building
+  codex/         # embedded codex-as-api server + Telegram device-code login, auth.json backup in Redis
   rag/           # store/search memories on Upstash Redis
   commands/      # chat commands handled without AI (e.g. /qr <amount>)
   handlers/      # group / direct message handling (orchestrates the modules above)
