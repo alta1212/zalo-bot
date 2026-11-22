@@ -3,7 +3,7 @@ import { chmod, mkdir, readFile, writeFile } from "node:fs/promises";
 import type { Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { dirname } from "node:path";
-import { createApp, resolveAuthPath } from "codex-as-api";
+import { createApp, isAuthLocallyAvailable, resolveAuthPath } from "codex-as-api";
 import { z } from "zod";
 import { childLogger } from "../logger/index.js";
 import type { RedisClient } from "../redis/index.js";
@@ -37,6 +37,26 @@ const loginStartSchema = z.object({
 });
 const loginRecordSchema = z.object({ id: z.string(), status: z.string(), error_code: z.string().optional() });
 const modelsSchema = z.object({ data: z.array(z.object({ id: z.string() })) });
+/** Minimal shape of a usable auth.json; anything else is never backed up or restored. */
+const authFileSchema = z.looseObject({
+  tokens: z.looseObject({ access_token: z.string().min(1), refresh_token: z.string().min(1) }),
+});
+
+function isValidAuthFile(content: Buffer): boolean {
+  try {
+    return authFileSchema.safeParse(JSON.parse(content.toString("utf-8"))).success;
+  } catch {
+    return false;
+  }
+}
+
+function localAuthUsable(authPath: string): boolean {
+  try {
+    return isAuthLocallyAvailable(authPath);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Runs codex-as-api inside this process (127.0.0.1 only) and keeps it logged in:
@@ -78,6 +98,7 @@ export class EmbeddedCodex {
 
   /** Blocks until codex-as-api has valid credentials, running the Telegram device login if needed. */
   public async ensureLoggedIn(): Promise<void> {
+    if ((await this.authStatus()) !== "authenticated") await this.restoreAuth();
     if ((await this.authStatus()) === "authenticated") {
       await this.backupAuth();
       log.info("Codex already authenticated");
@@ -236,20 +257,19 @@ export class EmbeddedCodex {
     });
   }
 
-  /** Writes the Redis copy of auth.json to disk when the file is missing (e.g. fresh container). */
+  /** Writes the Redis copy of auth.json to disk when the local file is missing, empty or unusable. */
   private async restoreAuth(): Promise<void> {
-    try {
-      await readFile(this.authPath);
-      return;
-    } catch {
-      // missing → try Redis
-    }
+    if (localAuthUsable(this.authPath)) return;
     const stored = await this.options.redis.get<string>(AUTH_BACKUP_KEY);
     if (typeof stored !== "string" || stored.length === 0) {
-      log.info("No Codex credentials on disk or in Redis");
+      log.info("No usable Codex credentials on disk or in Redis");
       return;
     }
     const content = Buffer.from(stored, "base64");
+    if (!isValidAuthFile(content)) {
+      log.warn("Codex credentials in Redis are invalid, ignoring");
+      return;
+    }
     await mkdir(dirname(this.authPath), { recursive: true, mode: 0o700 });
     await writeFile(this.authPath, content, { mode: 0o600 });
     await chmod(this.authPath, 0o600);
@@ -264,6 +284,8 @@ export class EmbeddedCodex {
     } catch {
       return;
     }
+    // Never overwrite a good backup with an empty / partial file.
+    if (!isValidAuthFile(content)) return;
     const hash = createHash("sha256").update(content).digest("hex");
     if (hash === this.lastBackupHash) return;
     await this.options.redis.set(AUTH_BACKUP_KEY, content.toString("base64"));

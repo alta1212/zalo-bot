@@ -36,7 +36,7 @@ const EMPTY_REPLY = "Mình chưa có câu trả lời phù hợp, bạn nói rõ
 export interface MessageHandlerDeps {
   readonly config: Pick<
     AppConfig,
-    "BOT_TRIGGER" | "BOT_NAMES" | "HISTORY_LIMIT" | "MAX_CONTEXT_IMAGES" | "QR_API_URL" | "QR_MEME_API_URL"
+    "BOT_TRIGGER" | "BOT_NAMES" | "HISTORY_LIMIT" | "MAX_CONTEXT_IMAGES" | "QR_API_URL" | "QR_MEME_API_URL" | "CODEX_WEB_SEARCH"
   >;
   readonly ai: AiClient;
   readonly memory: MemoryStore;
@@ -197,8 +197,9 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
       now: new Date(),
       timeZone: TIME_ZONE,
       imageSearch: deps.imageSearch !== null,
+      webSearch: deps.config.CODEX_WEB_SEARCH,
     });
-    const messages = buildMessages(inputs.history, inputs.current, resolveName, TIME_ZONE);
+    const input = buildMessages(inputs.history, inputs.current, resolveName, TIME_ZONE);
 
     const imageTool = createImageTool({ thread: message.thread, imageSearch: deps.imageSearch, notifier: deps.notifier });
     const executor = {
@@ -213,7 +214,13 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
     };
     const tools = deps.imageSearch ? [...memoryToolDeclarations, imageSearchToolDeclaration] : memoryToolDeclarations;
 
-    const result = await timed("aiMs", () => runConversation(deps.ai, { systemInstruction, messages, executor, tools }));
+    const result = await timed("aiMs", () => runConversation(deps.ai, {
+        systemInstruction,
+        input,
+        executor,
+        tools,
+        webSearch: deps.config.CODEX_WEB_SEARCH,
+      }));
     const reply = renderReply(result.text.length > 0 ? result.text : EMPTY_REPLY, message.thread.kind, context.names);
     await timed("sendMs", () =>
       gateway.sendText(message.thread, reply, message.thread.kind === "group" ? message : undefined),
@@ -237,6 +244,7 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
         model: result.model,
         steps: result.steps,
         tools: result.toolCalls,
+        webSearches: result.webSearches,
         sentImages: imageTool.images.length,
         historySize: history.length,
         images:

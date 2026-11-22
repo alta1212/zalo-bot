@@ -11,8 +11,8 @@ Service Node.js + TypeScript dùng [`zca-js`](https://github.com/RFS-ADRENO/zca-
 - **Ngữ cảnh**: `HISTORY_LIMIT` tin nhắn gần nhất (kèm ảnh, tải về rồi gửi base64 cho model).
 - **Nhóm**: map id → tên thành viên (cache Redis có TTL), chỉ trả lời theo `BOT_TRIGGER`, tag đúng người khi nhắc tới họ.
 - **Cá nhân**: chỉ lưu/tra cứu thông tin của người gửi, không tag.
-- **Tools**: `save_memory`, `search_memory`, `search_images` (tìm ảnh qua Tavily, gửi tối đa 4 ảnh sau câu trả lời; chỉ bật khi có `TAVILY_API_KEY`).
-- **Codex client**: gọi `/v1/chat/completions` của codex-as-api, retry/backoff, cooldown khi 429, fallback sang model dự phòng (tuỳ chọn), cảnh báo Telegram khi quá tải (tối đa 1 lần / 10 phút).
+- **Tools**: `web_search` (của Codex, chạy phía OpenAI; tắt bằng `CODEX_WEB_SEARCH=false`), `save_memory`, `search_memory`, `search_images` (tìm ảnh qua Tavily, gửi tối đa 4 ảnh sau câu trả lời; chỉ bật khi có `TAVILY_API_KEY`).
+- **Codex client**: gọi `/v1/responses` của codex-as-api, retry/backoff, cooldown khi 429, fallback sang model dự phòng (tuỳ chọn), cảnh báo Telegram khi quá tải (tối đa 1 lần / 10 phút).
 
 ## Lệnh /qr và /qr-meme (không qua AI)
 
@@ -42,7 +42,7 @@ src/
   redis/      Upstash client + parse JSON có validate
   zalo/       login (session/QR), connection supervisor, gateway (history, members, send), normalise message
   telegram/   gửi ảnh QR + thông báo (GramJS)
-  ai/         Codex client (Chat Completions), error classes, tools, agent loop, prompt
+  ai/         Codex client (Responses API), error classes, tools, agent loop, prompt
   rag/        MemoryStore trên Upstash Redis
   commands/   lệnh không qua AI (/qr)
   web/        đọc nội dung link (chặn SSRF)
@@ -101,6 +101,7 @@ Xem [`.env.example`](./.env.example). Thiếu/sai biến bắt buộc → app d�
 | `CODEX_COOLDOWN_MS` | | `60000` | Cooldown model khi 429 không có `Retry-After` |
 | `CODEX_REQUEST_TIMEOUT_MS` | | `90000` | Timeout mỗi request |
 | `CODEX_REASONING_EFFORT` | | `low` | `low`/`medium`/`high`/`xhigh`; càng cao càng chậm |
+| `CODEX_WEB_SEARCH` | | `true` | Bật tool `web_search` có sẵn của Codex (thời tiết, tin tức, giá…) |
 | `BOT_TRIGGER` | | `mention` | `mention` \| `always` (chỉ áp dụng cho nhóm) |
 | `BOT_NAMES` | | tên Zalo | Các tên gọi bot, không phân biệt dấu |
 | `HISTORY_LIMIT` | | `20` | Số tin nhắn ngữ cảnh |
@@ -124,7 +125,10 @@ Xem [`.env.example`](./.env.example). Thiếu/sai biến bắt buộc → app d�
 - **Cá nhân**: dùng buffer Redis `zalo:history:{kind}:{threadId}` (giữ khoảng 2×`HISTORY_LIMIT` tin, TTL 14 ngày). Bot ghi mọi tin nhận được + câu trả lời của chính nó; khi listener kết nối thì nạp sẵn bằng `requestOldMessages`.
 
 ### Codex client (`src/ai`)
-- Gọi `POST {CODEX_BASE_URL}/chat/completions` (OpenAI-compatible) bằng `fetch`, không dùng SDK. Ảnh gửi dạng `image_url` data URI base64; tools dạng `{ type: "function", function }`.
+- Gọi `POST {CODEX_BASE_URL}/responses` (OpenAI Responses API) bằng `fetch`, không dùng SDK: `instructions` = system prompt, `input` = các item `message` (ảnh là `input_image` data URI base64), `function_call`, `function_call_output`.
+- Dùng Responses thay vì Chat Completions vì codex-as-api không cho tool `web_search` ở `/v1/chat/completions`. Có web search thì gửi kèm `responses_lite: false` (chế độ lite không hỗ trợ web search).
+- `web_search` do OpenAI chạy phía server: model tự tìm rồi trả lời trong cùng một lượt; bot chỉ đếm số lần tìm để log. Link markdown trong câu trả lời được đổi thành `tiêu đề (url)` và bỏ `utm_source=openai`.
+- `scripts/patch-codex-as-api.mjs` (chạy ở `postinstall`) vá 2 lỗi của codex-as-api 1.0.1 làm web search trả 502: nguồn không có URL (dữ liệu thời tiết nội bộ của OpenAI) và sự kiện trích dẫn `response.output_text.annotation.added` bị coi là không hỗ trợ. Bỏ script khi thư viện sửa gốc.
 - `429` → cooldown model (ưu tiên header `Retry-After`) → chuyển model dự phòng.
 - `5xx/408`, timeout, lỗi mạng → retry tối đa 2 lần (500ms → 1500ms) rồi chuyển model.
 - `400/404/422` → không retry, trả lỗi. `401/403` → thường do login Codex hết hạn → chuyển model, log lỗi.

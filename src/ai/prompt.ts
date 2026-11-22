@@ -1,4 +1,4 @@
-import type { ContentPart, LlmMessage } from "./messages.js";
+import type { InputItem, UserContentPart } from "./messages.js";
 import type {
   ChatMessage,
   MessageQuote,
@@ -46,6 +46,8 @@ export interface PromptContext {
   readonly timeZone: string;
   /** Whether the search_images tool is available. */
   readonly imageSearch: boolean;
+  /** Whether Codex's hosted web search is available. */
+  readonly webSearch: boolean;
 }
 
 /** Syntax the model must use to tag someone; converted to a real Zalo mention by the handler. */
@@ -85,8 +87,10 @@ export function buildSystemInstruction(ctx: PromptContext): string {
     "",
     "QUY TẮC GHI NHỚ (function calling):",
     "- Khi người dùng yêu cầu ghi nhớ / lưu lại thông tin → gọi save_memory. Viết content thành câu đầy đủ dùng tên người cụ thể.",
+    "- Content phải tự hiểu được khi đọc riêng sau này: không nhắc tới ảnh, tin nhắn hay ngữ cảnh hiện tại; nếu thông tin nằm trong ảnh thì mô tả lại cụ thể bằng chữ.",
     "- Khi người dùng hỏi về thông tin đã nhờ nhớ, hoặc hỏi thông tin về một người → gọi search_memory trước khi trả lời.",
-    "- Nếu search_memory không trả về kết quả → trả lời rằng không tìm thấy thông tin, KHÔNG được bịa.",
+    "- Nếu search_memory không trả về kết quả → nói ngắn gọn là chưa có thông tin và hỏi người dùng có thể cho biết không. KHÔNG được bịa, không cần giải thích thêm lý do.",
+    "- Nếu người dùng trả lời bằng thông tin mà bạn vừa hỏi → tự gọi save_memory để lưu, không cần họ nhắc ghi nhớ.",
     "- Chỉ dựa vào dữ liệu trả về từ công cụ cho các thông tin đã ghi nhớ.",
   ];
 
@@ -110,7 +114,8 @@ export function buildSystemInstruction(ctx: PromptContext): string {
       `  ✗ Sai: "Chào @${ctx.sender.name}, ..."`,
       `  ✓ Đúng: "Chào <@${ctx.sender.id}>, ..."`,
       '- Trong ngữ cảnh, tin nhắn (kể cả tin cũ của chính bạn) có thể chứa "@Tên" — đó chỉ là cách Zalo hiển thị tag sau khi gửi, đừng bắt chước; khi viết câu trả lời, bạn luôn dùng <@USER_ID>.',
-      '- Khi gọi người gửi hoặc nhắc tới một thành viên (kể cả người có trong dữ liệu ghi nhớ), hãy tag họ bằng <@USER_ID>. Nếu không cần tag thì chỉ viết tên, không có "@".',
+      "- Câu trả lời luôn tag người gửi tin cần trả lời bằng <@USER_ID> để họ nhận được thông báo.",
+      "- Nhắc tới thành viên nào (kể cả người có trong dữ liệu ghi nhớ) thì BẮT BUỘC tag người đó bằng <@USER_ID>, không viết tên trơn.",
       "- Không tag id không có trong danh sách thành viên.",
     );
     const members = ctx.members.slice(0, MAX_MEMBERS_IN_PROMPT);
@@ -127,11 +132,21 @@ export function buildSystemInstruction(ctx: PromptContext): string {
       "- Không dùng cú pháp tag trong chat riêng.",
     );
   }
+  if (ctx.webSearch) {
+    lines.push(
+      "",
+      "TÌM WEB:",
+      "- Khi tin cần trả lời hỏi thông tin mới / thời gian thực (thời tiết, tin tức, giá cả, tỉ số, sự kiện gần đây) → dùng web_search rồi trả lời dựa trên kết quả.",
+      '- Lần tìm đầu chưa ra số liệu cụ thể → tìm lại bằng truy vấn khác, cụ thể hơn (vd: "thời tiết Hà Nội 22/11 nhiệt độ") trước khi kết luận.',
+      "- Không tìm được kết quả đáng tin → nói thật, không bịa.",
+      "- Search wen khi dược yêu cầu, KHÔNG tự ý search web cho mọi câu hỏi. Chỉ search khi người dùng hỏi thông tin mới / thời gian thực.",
+    );
+  }
   return lines.join("\n");
 }
 
 /**
- * Converts history + the current message into Chat Completions `messages`.
+ * Converts history + the current message into Responses API `input` items.
  * Messages from the bot become `assistant` turns; everything else becomes `user` turns.
  * Consecutive turns with the same role are merged.
  */
@@ -140,40 +155,40 @@ export function buildMessages(
   current: PromptMessage,
   resolveName: (userId: string) => string,
   timeZone: string,
-): LlmMessage[] {
-  type Turn = { role: "user" | "assistant"; parts: ContentPart[] };
+): InputItem[] {
+  type Turn = { role: "user" | "assistant"; parts: UserContentPart[] };
   const turns: Turn[] = [];
   const all = [...history, current];
-  const imagePart = (image: PromptImage): ContentPart => ({
-    type: "image_url",
-    image_url: { url: `data:${image.mimeType};base64,${image.base64}` },
+  const imagePart = (image: PromptImage): UserContentPart => ({
+    type: "input_image",
+    image_url: `data:${image.mimeType};base64,${image.base64}`,
   });
 
   for (const [index, entry] of all.entries()) {
     const isCurrent = index === all.length - 1;
     const role = entry.message.isSelf ? "assistant" : "user";
-    const parts: ContentPart[] = [];
+    const parts: UserContentPart[] = [];
 
     if (role === "assistant") {
-      parts.push({ type: "text", text: entry.message.text });
+      parts.push({ type: "input_text", text: entry.message.text });
     } else {
       const prefix = isCurrent
         ? ">>> TIN NHẮN CẦN TRẢ LỜI (tin đã tag/gọi bạn):\n"
         : "";
       parts.push({
-        type: "text",
+        type: "input_text",
         text:
           prefix +
           formatMessageLine(entry.message, resolveName, timeZone, !isCurrent),
       });
       for (const image of entry.images) parts.push(imagePart(image));
       if (isCurrent && entry.quoted) {
-        parts.push({ type: "text", text: formatQuoteBlock(entry.quoted, resolveName) });
+        parts.push({ type: "input_text", text: formatQuoteBlock(entry.quoted, resolveName) });
         for (const image of entry.quoted.images) parts.push(imagePart(image));
       }
       if (isCurrent) {
         for (const link of entry.links ?? [])
-          parts.push({ type: "text", text: formatLinkBlock(link) });
+          parts.push({ type: "input_text", text: formatLinkBlock(link) });
       }
     }
 
@@ -187,15 +202,19 @@ export function buildMessages(
 
   // Keep the conversation starting with a user turn.
   if (turns[0]?.role === "assistant") turns.shift();
-  return turns.map((turn): LlmMessage =>
+  return turns.map((turn): InputItem =>
     turn.role === "assistant"
       ? {
+          type: "message",
           role: "assistant",
-          content: turn.parts
-            .map((part) => (part.type === "text" ? part.text : ""))
-            .join("\n"),
+          content: [
+            {
+              type: "output_text",
+              text: turn.parts.map((part) => (part.type === "input_text" ? part.text : "")).join("\n"),
+            },
+          ],
         }
-      : { role: "user", content: turn.parts },
+      : { type: "message", role: "user", content: turn.parts },
   );
 }
 

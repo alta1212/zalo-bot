@@ -17,7 +17,7 @@ import { extname, join, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stdout } from "node:process";
 import type { AddressInfo } from "node:net";
-import { CodexClient, type AiClient, type AiRequest, type AiResponse, type LlmMessage } from "../../src/ai/index.js";
+import { CodexClient, type AiClient, type AiRequest, type AiResponse, type InputItem } from "../../src/ai/index.js";
 import { EmbeddedCodex } from "../../src/codex/embedded.js";
 import { loadConfig, ConfigError } from "../../src/config/index.js";
 import { createMessageHandler } from "../../src/handlers/index.js";
@@ -96,22 +96,23 @@ async function startImageServer(): Promise<{ server: Server; baseUrl: string }> 
 
 // ------------------------------------------------------------------ printing AI client
 
-function describeMessage(message: LlmMessage): string[] {
-  if (message.role === "tool") return [c.yellow(`[tool result ${message.tool_call_id}] ${message.content}`)];
-  if (message.role === "assistant") {
-    const lines = message.content !== null ? [message.content] : [];
-    for (const call of message.tool_calls ?? []) {
-      lines.push(c.yellow(`[tool_call ${call.function.name} ${call.function.arguments}]`));
-    }
-    return lines;
+function describeItem(item: InputItem): { label: string; lines: string[] } {
+  switch (item.type) {
+    case "function_call":
+      return { label: "function_call", lines: [c.yellow(`${item.name} ${item.arguments}`)] };
+    case "function_call_output":
+      return { label: "function_call_output", lines: [c.yellow(item.output)] };
+    case "message":
+      return {
+        label: item.role,
+        lines: item.content.map((part) => {
+          if (part.type !== "input_image") return part.text;
+          const match = /^data:([^;]+);base64,(.*)$/.exec(part.image_url);
+          const kb = Math.round(((match?.[2]?.length ?? 0) * 3) / 4 / 1024);
+          return c.magenta(`[🖼  ảnh ${match?.[1] ?? "?"} ~${kb}KB]`);
+        }),
+      };
   }
-  if (typeof message.content === "string") return [message.content];
-  return message.content.map((part) => {
-    if (part.type === "text") return part.text;
-    const match = /^data:([^;]+);base64,(.*)$/.exec(part.image_url.url);
-    const kb = Math.round(((match?.[2]?.length ?? 0) * 3) / 4 / 1024);
-    return c.magenta(`[🖼  ảnh ${match?.[1] ?? "?"} ~${kb}KB]`);
-  });
 }
 
 /** Wraps the real AI client and prints prompt, tool calls and results for each step. */
@@ -129,12 +130,12 @@ class PrintingAiClient implements AiClient {
   public async generate(request: AiRequest): Promise<AiResponse> {
     this.step += 1;
     if (this.step === 1 && this.printPromptForNextTurn) this.printPrompt(request);
-    if (this.step > 1) this.printToolResults(request.messages);
+    if (this.step > 1) this.printToolResults(request.input);
 
     const started = Date.now();
     const response = await this.inner.generate(request);
     const ms = Date.now() - started;
-    out(c.dim(`   ⚙️  bước ${this.step}: ${response.model} · ${ms}ms`));
+    out(c.dim(`   ⚙️  bước ${this.step}: ${response.model} · ${ms}ms${response.webSearches > 0 ? ` · 🌐 ${response.webSearches} web search` : ""}`));
     for (const call of response.functionCalls) {
       out(c.yellow(`   🔧 gọi tool ${call.name}(${JSON.stringify(call.args)})`));
     }
@@ -144,24 +145,25 @@ class PrintingAiClient implements AiClient {
   private printPrompt(request: AiRequest): void {
     out(c.dim("   ┌─ SYSTEM INSTRUCTION " + "─".repeat(50)));
     for (const line of request.systemInstruction.split("\n")) out(c.dim(`   │ ${line}`));
-    out(c.dim("   ├─ MESSAGES " + "─".repeat(59)));
-    for (const message of request.messages) {
-      out(c.dim(`   │ [${message.role}]`));
-      for (const text of describeMessage(message)) {
+    out(c.dim("   ├─ INPUT " + "─".repeat(62)));
+    for (const item of request.input) {
+      const { label, lines } = describeItem(item);
+      out(c.dim(`   │ [${label}]`));
+      for (const text of lines) {
         for (const line of text.split("\n")) out(`   │   ${line}`);
       }
     }
     out(c.dim("   └" + "─".repeat(70)));
   }
 
-  private printToolResults(messages: readonly LlmMessage[]): void {
-    const results: LlmMessage[] = [];
-    for (let i = messages.length - 1; i >= 0 && messages[i]?.role === "tool"; i -= 1) {
-      const message = messages[i];
-      if (message) results.unshift(message);
+  private printToolResults(input: readonly InputItem[]): void {
+    const results: InputItem[] = [];
+    for (let i = input.length - 1; i >= 0 && input[i]?.type === "function_call_output"; i -= 1) {
+      const item = input[i];
+      if (item) results.unshift(item);
     }
-    for (const message of results) {
-      if (message.role === "tool") out(c.yellow(`   ↩️  kết quả ${message.tool_call_id}: ${message.content}`));
+    for (const item of results) {
+      if (item.type === "function_call_output") out(c.yellow(`   ↩️  kết quả ${item.call_id}: ${item.output}`));
     }
   }
 }

@@ -54,6 +54,8 @@ const envSchema = z.object({
   CODEX_REQUEST_TIMEOUT_MS: z.coerce.number().int().positive().default(90_000),
   /** Reasoning effort (higher = slower, more reasoning). */
   CODEX_REASONING_EFFORT: z.enum(["low", "medium", "high", "xhigh"]).default("low"),
+  /** Let the model use Codex's hosted web search (weather, news, prices…). */
+  CODEX_WEB_SEARCH: z.stringbool().default(true),
 
   /** Tavily API key for the image search tool; image search is disabled when empty. */
   TAVILY_API_KEY: z

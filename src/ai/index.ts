@@ -1,14 +1,15 @@
-export { CodexClient } from "./client.js";
+export { CodexClient, cleanCitations } from "./client.js";
 export type { AiClient, AiRequest, AiResponse, AiFunctionCall, CodexClientConfig } from "./client.js";
 export type {
   AssistantMessage,
-  ContentPart,
-  ImagePart,
-  LlmMessage,
-  TextPart,
-  ToolCall,
+  FunctionCallItem,
+  FunctionCallOutputItem,
+  InputImagePart,
+  InputItem,
+  InputTextPart,
+  OutputTextPart,
   ToolDeclaration,
-  ToolMessage,
+  UserContentPart,
   UserMessage,
 } from "./messages.js";
 export {

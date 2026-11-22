@@ -43,7 +43,7 @@ export const memoryToolDeclarations: readonly ToolDeclaration[] = [
     name: TOOL_NAMES.saveMemory,
     description:
       "Lưu (ghi nhớ) một thông tin khi người dùng yêu cầu bot nhớ điều gì đó. " +
-      "Chỉ gọi khi người dùng rõ ràng muốn bot ghi nhớ. Thông tin được lưu riêng cho cuộc trò chuyện hiện tại.",
+      "Gọi khi người dùng muốn bot ghi nhớ, hoặc khi họ cung cấp thông tin mà bot vừa hỏi (vì chưa có trong trí nhớ). Thông tin được lưu riêng cho cuộc trò chuyện hiện tại.",
     parameters: {
       type: "object",
       properties: {

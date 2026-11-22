@@ -1,49 +1,53 @@
 /**
- * OpenAI Chat Completions message shapes, as accepted by codex-as-api (`/v1/chat/completions`).
+ * OpenAI Responses API input items, as accepted by codex-as-api (`/v1/responses`).
  */
 
-export interface TextPart {
-  readonly type: "text";
+export interface InputTextPart {
+  readonly type: "input_text";
   readonly text: string;
 }
 
-export interface ImagePart {
-  readonly type: "image_url";
-  readonly image_url: { readonly url: string; readonly detail?: "auto" | "low" | "high" };
+export interface InputImagePart {
+  readonly type: "input_image";
+  /** `data:<mime>;base64,<data>` or an https URL. */
+  readonly image_url: string;
 }
 
-export type ContentPart = TextPart | ImagePart;
-
-export interface ToolCall {
-  readonly id: string;
-  readonly type: "function";
-  readonly function: { readonly name: string; readonly arguments: string };
+export interface OutputTextPart {
+  readonly type: "output_text";
+  readonly text: string;
 }
 
-export interface SystemMessage {
-  readonly role: "system";
-  readonly content: string;
-}
+export type UserContentPart = InputTextPart | InputImagePart;
 
 export interface UserMessage {
+  readonly type: "message";
   readonly role: "user";
-  readonly content: string | ContentPart[];
+  readonly content: UserContentPart[];
 }
 
 export interface AssistantMessage {
+  readonly type: "message";
   readonly role: "assistant";
-  readonly content: string | null;
-  readonly tool_calls?: readonly ToolCall[];
+  readonly content: OutputTextPart[];
 }
 
-export interface ToolMessage {
-  readonly role: "tool";
-  readonly tool_call_id: string;
-  readonly content: string;
+export interface FunctionCallItem {
+  readonly type: "function_call";
+  readonly call_id: string;
+  readonly name: string;
+  /** JSON-encoded arguments. */
+  readonly arguments: string;
 }
 
-/** A conversation turn (the system instruction is sent separately). */
-export type LlmMessage = UserMessage | AssistantMessage | ToolMessage;
+export interface FunctionCallOutputItem {
+  readonly type: "function_call_output";
+  readonly call_id: string;
+  readonly output: string;
+}
+
+/** A conversation item (the system instruction is sent separately as `instructions`). */
+export type InputItem = UserMessage | AssistantMessage | FunctionCallItem | FunctionCallOutputItem;
 
 /** A function the model may call; `parameters` is a JSON Schema object. */
 export interface ToolDeclaration {

@@ -11,7 +11,7 @@ import {
   type AiError,
   type ExhaustedAttempt,
 } from "./errors.js";
-import type { AssistantMessage, LlmMessage, ToolDeclaration } from "./messages.js";
+import type { FunctionCallItem, InputItem, ToolDeclaration } from "./messages.js";
 
 const log = childLogger("ai");
 
@@ -26,15 +26,19 @@ export interface AiFunctionCall {
 
 export interface AiRequest {
   readonly systemInstruction: string;
-  readonly messages: readonly LlmMessage[];
+  readonly input: readonly InputItem[];
   readonly tools: readonly ToolDeclaration[];
+  /** Offer Codex's hosted `web_search` tool (run server-side by OpenAI). */
+  readonly webSearch: boolean;
 }
 
 export interface AiResponse {
   readonly text: string;
   readonly functionCalls: readonly AiFunctionCall[];
-  /** The assistant turn, to be appended to `messages` for the next function-calling step. */
-  readonly assistantMessage: AssistantMessage;
+  /** Items to append to `input` for the next function-calling step (assistant text + function calls). */
+  readonly outputItems: readonly InputItem[];
+  /** Number of hosted web searches the model ran in this step. */
+  readonly webSearches: number;
   readonly model: string;
 }
 
@@ -51,29 +55,39 @@ export type CodexClientConfig = Pick<
   | "CODEX_COOLDOWN_MS"
   | "CODEX_REQUEST_TIMEOUT_MS"
   | "CODEX_REASONING_EFFORT"
+  | "CODEX_WEB_SEARCH"
 >;
 
-const chatResponseSchema = z.object({
-  model: z.string().optional(),
-  choices: z
-    .array(
-      z.object({
-        finish_reason: z.string().nullish(),
-        message: z.object({
-          content: z.string().nullish(),
-          tool_calls: z
-            .array(
-              z.object({
-                id: z.string(),
-                function: z.object({ name: z.string(), arguments: z.string().nullish() }),
-              }),
-            )
-            .nullish(),
-        }),
-      }),
-    )
-    .min(1),
+const outputItemSchema = z.union([
+  z.object({
+    type: z.literal("message"),
+    role: z.string().optional(),
+    content: z.array(z.looseObject({ type: z.string(), text: z.string().optional() })).default([]),
+  }),
+  z.object({
+    type: z.literal("function_call"),
+    call_id: z.string(),
+    name: z.string(),
+    arguments: z.string().nullish(),
+  }),
+  z.looseObject({ type: z.string() }),
+]);
+
+const responsesSchema = z.object({
+  status: z.string().optional(),
+  output: z.array(outputItemSchema).default([]),
+  incomplete_details: z.looseObject({ reason: z.string().optional() }).nullish(),
 });
+
+/** Zalo shows plain text: turn markdown links into "title (url)" and drop OpenAI tracking params. */
+export function cleanCitations(text: string): string {
+  const stripTracking = (url: string): string =>
+    url.replace(/([?&])utm_source=openai(&|$)/, (_m, sep: string, next: string) => (next ? sep : ""));
+  return text
+    .replace(/\(\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)\)/g, (_m, title: string, url: string) => `(${title}: ${stripTracking(url)})`)
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, (_m, title: string, url: string) => `${title} (${stripTracking(url)})`)
+    .replace(/https?:\/\/\S+/g, (url) => stripTracking(url));
+}
 
 const argsSchema = z.record(z.string(), z.unknown());
 
@@ -92,7 +106,7 @@ type AttemptOutcome =
   | { readonly type: "next_model"; readonly reason: AiError["kind"] };
 
 /**
- * Client for a codex-as-api server (OpenAI-compatible Chat Completions):
+ * Client for a codex-as-api server (OpenAI Responses API, `/v1/responses`):
  *   primary model → fallback model (if configured) → AllModelsExhaustedError.
  * 429 → cooldown model, try next. 5xx/timeout/network → retry same model ×2 with backoff, then next.
  * 400 → throw immediately. 401/403 → next model (usually means the Codex login expired).
@@ -110,9 +124,14 @@ export class CodexClient implements AiClient {
     this.models = config.CODEX_FALLBACK_MODEL
       ? [config.CODEX_PRIMARY_MODEL, config.CODEX_FALLBACK_MODEL]
       : [config.CODEX_PRIMARY_MODEL];
-    this.endpoint = `${(baseUrl ?? config.CODEX_BASE_URL ?? "http://127.0.0.1:18080/v1").replace(/\/+$/, "")}/chat/completions`;
+    this.endpoint = `${(baseUrl ?? config.CODEX_BASE_URL ?? "http://127.0.0.1:18080/v1").replace(/\/+$/, "")}/responses`;
     log.info(
-      { endpoint: this.endpoint, models: this.models, reasoningEffort: config.CODEX_REASONING_EFFORT },
+      {
+        endpoint: this.endpoint,
+        models: this.models,
+        reasoningEffort: config.CODEX_REASONING_EFFORT,
+        webSearch: config.CODEX_WEB_SEARCH,
+      },
       "Codex client initialised",
     );
   }
@@ -184,18 +203,24 @@ export class CodexClient implements AiClient {
   }
 
   private async callModel(model: string, request: AiRequest): Promise<AiResponse> {
+    const webSearch = request.webSearch && this.config.CODEX_WEB_SEARCH;
+    const tools: Record<string, unknown>[] = [
+      ...request.tools.map((tool) => ({
+        type: "function",
+        name: tool.name,
+        description: tool.description,
+        parameters: tool.parameters,
+      })),
+      ...(webSearch ? [{ type: "web_search" }] : []),
+    ];
     const body = {
       model,
-      messages: [{ role: "system", content: request.systemInstruction }, ...request.messages],
-      reasoning_effort: this.config.CODEX_REASONING_EFFORT,
-      ...(request.tools.length > 0
-        ? {
-            tools: request.tools.map((tool) => ({
-              type: "function",
-              function: { name: tool.name, description: tool.description, parameters: tool.parameters },
-            })),
-          }
-        : {}),
+      instructions: request.systemInstruction,
+      input: request.input,
+      reasoning: { effort: this.config.CODEX_REASONING_EFFORT },
+      // Hosted web_search only works with classic Responses (some models default to "lite").
+      ...(this.config.CODEX_WEB_SEARCH ? { responses_lite: false } : {}),
+      ...(tools.length > 0 ? { tools } : {}),
     };
 
     const res = await fetch(this.endpoint, {
@@ -216,37 +241,50 @@ export class CodexClient implements AiClient {
     } catch {
       throw new BadRequestError(`Codex returned non-JSON response: ${raw.slice(0, 200)}`);
     }
-    const parsed = chatResponseSchema.safeParse(json);
+    const parsed = responsesSchema.safeParse(json);
     if (!parsed.success) throw new BadRequestError(`Unexpected Codex response shape: ${raw.slice(0, 200)}`);
 
-    const choice = parsed.data.choices[0];
-    if (!choice) throw new BadRequestError("Codex returned no choices");
-    const text = choice.message.content ?? "";
-    const toolCalls = choice.message.tool_calls ?? [];
-    const functionCalls: AiFunctionCall[] = toolCalls.map((call) => ({
-      id: call.id,
-      name: call.function.name,
-      args: parseArgs(call.function.arguments),
-    }));
-
-    if (functionCalls.length === 0 && text.trim().length === 0) {
-      throw new BadRequestError(`Codex returned an empty response (reason: ${choice.finish_reason ?? "EMPTY"})`);
+    const textParts: string[] = [];
+    const calls: FunctionCallItem[] = [];
+    let webSearches = 0;
+    for (const item of parsed.data.output) {
+      if (item.type === "message" && "content" in item && Array.isArray(item.content)) {
+        for (const part of item.content) {
+          if (part.type === "output_text" && typeof part.text === "string") textParts.push(part.text);
+        }
+      } else if (item.type === "function_call" && "call_id" in item && typeof item.call_id === "string") {
+        const call = item as { call_id: string; name: string; arguments?: string | null };
+        calls.push({ type: "function_call", call_id: call.call_id, name: call.name, arguments: call.arguments ?? "{}" });
+      } else if (item.type === "web_search_call") {
+        webSearches += 1;
+      }
     }
 
-    const assistantMessage: AssistantMessage = {
-      role: "assistant",
-      content: text.length > 0 ? text : null,
-      ...(toolCalls.length > 0
-        ? {
-            tool_calls: toolCalls.map((call) => ({
-              id: call.id,
-              type: "function" as const,
-              function: { name: call.function.name, arguments: call.function.arguments ?? "{}" },
-            })),
-          }
-        : {}),
-    };
+    const text = cleanCitations(textParts.join("\n"));
+    const functionCalls: AiFunctionCall[] = calls.map((call) => ({
+      id: call.call_id,
+      name: call.name,
+      args: parseArgs(call.arguments),
+    }));
+    if (functionCalls.length === 0 && text.trim().length === 0) {
+      const reason = parsed.data.incomplete_details?.reason ?? parsed.data.status ?? "EMPTY";
+      throw new BadRequestError(`Codex returned an empty response (reason: ${reason})`);
+    }
 
-    return { text, functionCalls, assistantMessage, model };
+    const outputItems: InputItem[] = [
+      ...(textParts.length > 0
+        ? [
+            {
+              type: "message" as const,
+              role: "assistant" as const,
+              content: [{ type: "output_text" as const, text: textParts.join("\n") }],
+            },
+          ]
+        : []),
+      ...calls,
+    ];
+    if (webSearches > 0) log.info({ model, webSearches }, "Codex ran web search");
+
+    return { text, functionCalls, outputItems, webSearches, model };
   }
 }
