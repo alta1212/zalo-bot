@@ -5,6 +5,7 @@ import {
   imageSearchToolDeclaration,
   memoryToolDeclarations,
   runConversation,
+  stickerToolDeclaration,
   type AiClient,
 } from "../ai/index.js";
 import type { AppConfig } from "../config/index.js";
@@ -18,6 +19,7 @@ import { childLogger } from "../logger/index.js";
 import { KeyedSerialQueue, toError } from "../utils/index.js";
 import { renderReply } from "./mentions.js";
 import { createImageTool } from "./imageTools.js";
+import { createStickerTool } from "./stickerTools.js";
 import { createToolExecutor } from "./memoryTools.js";
 import { buildPromptInputs, resolveQuote } from "./promptInputs.js";
 import { shouldRespond } from "./trigger.js";
@@ -36,7 +38,14 @@ const EMPTY_REPLY = "Mình chưa có câu trả lời phù hợp, bạn nói rõ
 export interface MessageHandlerDeps {
   readonly config: Pick<
     AppConfig,
-    "BOT_TRIGGER" | "BOT_NAMES" | "HISTORY_LIMIT" | "MAX_CONTEXT_IMAGES" | "QR_API_URL" | "QR_MEME_API_URL" | "CODEX_WEB_SEARCH"
+    | "BOT_TRIGGER"
+    | "BOT_NAMES"
+    | "HISTORY_LIMIT"
+    | "MAX_CONTEXT_IMAGES"
+    | "QR_API_URL"
+    | "QR_MEME_API_URL"
+    | "CODEX_WEB_SEARCH"
+    | "BOT_STICKERS"
   >;
   readonly ai: AiClient;
   readonly memory: MemoryStore;
@@ -198,10 +207,12 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
       timeZone: TIME_ZONE,
       imageSearch: deps.imageSearch !== null,
       webSearch: deps.config.CODEX_WEB_SEARCH,
+      stickers: deps.config.BOT_STICKERS,
     });
     const input = buildMessages(inputs.history, inputs.current, resolveName, TIME_ZONE);
 
     const imageTool = createImageTool({ thread: message.thread, imageSearch: deps.imageSearch, notifier: deps.notifier });
+    const stickerTool = createStickerTool({ thread: message.thread, gateway });
     const executor = {
       ...createToolExecutor({
         thread: message.thread,
@@ -211,8 +222,13 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
         memory: deps.memory,
       }),
       searchImages: imageTool.searchImages,
+      getStickers: stickerTool.getStickers,
     };
-    const tools = deps.imageSearch ? [...memoryToolDeclarations, imageSearchToolDeclaration] : memoryToolDeclarations;
+    const tools = [
+      ...memoryToolDeclarations,
+      ...(deps.imageSearch ? [imageSearchToolDeclaration] : []),
+      ...(deps.config.BOT_STICKERS ? [stickerToolDeclaration] : []),
+    ];
 
     const result = await timed("aiMs", () => runConversation(deps.ai, {
         systemInstruction,
@@ -225,6 +241,14 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
     await timed("sendMs", () =>
       gateway.sendText(message.thread, reply, message.thread.kind === "group" ? message : undefined),
     );
+    for (const sticker of stickerTool.stickers) {
+      // The text reply is already out: a sticker failure must not turn into an error reply.
+      try {
+        await timed("stickerMs", () => gateway.sendSticker(message.thread, sticker));
+      } catch (error: unknown) {
+        log.warn({ ...logCtx, err: toError(error), stickerId: sticker.id }, "Failed to send sticker");
+      }
+    }
     if (imageTool.images.length > 0) {
       // The text reply is already out: an image failure is reported, not turned into an error reply.
       try {
@@ -246,6 +270,7 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
         tools: result.toolCalls,
         webSearches: result.webSearches,
         sentImages: imageTool.images.length,
+        sentStickers: stickerTool.stickers.length,
         historySize: history.length,
         images:
           inputs.current.images.length +

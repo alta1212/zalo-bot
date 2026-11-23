@@ -8,12 +8,13 @@ import {
   type SendMessageQuote,
   type MessageContent,
 } from "zca-js";
-import type { ChatMessage, OutgoingImage, OutgoingMessage, Person, ThreadRef } from "../types/index.js";
+import type { ChatMessage, OutgoingImage, OutgoingMessage, OutgoingSticker, Person, ThreadRef } from "../types/index.js";
 import { childLogger } from "../logger/index.js";
 import { toError } from "../utils/index.js";
 import type { HistoryStore } from "./historyStore.js";
 import type { GroupDirectory, GroupMemberService } from "./members.js";
 import { normalizeMessage } from "./normalize.js";
+import type { StickerService } from "./stickers.js";
 
 const log = childLogger("zalo.gateway");
 
@@ -38,6 +39,10 @@ export interface ZaloGateway {
   sendImage(thread: ThreadRef, image: OutgoingImage, caption: string): Promise<void>;
   /** Sends several images in one message with an optional caption and records it in history. */
   sendImages(thread: ThreadRef, images: readonly OutgoingImage[], caption: string): Promise<void>;
+  /** Stickers matching `keyword` in Zalo's sticker catalogue (empty when none matches). */
+  findStickers(keyword: string): Promise<readonly OutgoingSticker[]>;
+  /** Sends one sticker and records it in history. */
+  sendSticker(thread: ThreadRef, sticker: OutgoingSticker): Promise<void>;
   /**
    * True if `msgId` was sent by the bot itself (selfListen echoes the bot's own sends back;
    * those must not be treated as messages typed by the account owner).
@@ -54,6 +59,7 @@ export class ZcaGateway implements ZaloGateway {
     public readonly self: Person,
     private readonly history: HistoryStore,
     private readonly members: GroupMemberService,
+    private readonly stickers: StickerService,
   ) {}
 
   public ingest(message: Message): ChatMessage {
@@ -184,6 +190,35 @@ export class ZcaGateway implements ZaloGateway {
       senderId: this.self.id,
       senderName: this.self.name,
       text: caption ? `${label} ${caption}` : label,
+      imageUrls: [],
+      links: [],
+      mentions: [],
+      quote: null,
+      timestamp: Date.now(),
+      isSelf: true,
+    });
+  }
+
+  public findStickers(keyword: string): Promise<readonly OutgoingSticker[]> {
+    return this.stickers.find(this.api, keyword);
+  }
+
+  public async sendSticker(thread: ThreadRef, sticker: OutgoingSticker): Promise<void> {
+    const result = await this.api.sendSticker(
+      { id: sticker.id, cateId: sticker.cateId, type: sticker.type },
+      thread.id,
+      threadTypeOf(thread),
+    );
+    const msgId = String(result.msgId);
+    this.rememberSent([msgId]);
+
+    await this.history.append({
+      msgId,
+      cliMsgId: msgId,
+      thread,
+      senderId: this.self.id,
+      senderName: this.self.name,
+      text: sticker.text ? `[sticker: ${sticker.text}]` : "[sticker]",
       imageUrls: [],
       links: [],
       mentions: [],

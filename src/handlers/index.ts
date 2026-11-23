@@ -7,3 +7,5 @@ export { createToolExecutor } from "./memoryTools.js";
 export type { ToolExecutorContext, MemoryToolExecutor } from "./memoryTools.js";
 export { createImageTool } from "./imageTools.js";
 export type { ImageTool, ImageToolContext } from "./imageTools.js";
+export { createStickerTool } from "./stickerTools.js";
+export type { StickerTool, StickerToolContext } from "./stickerTools.js";

@@ -67,6 +67,8 @@ const envSchema = z.object({
   IMAGE_SEARCH_DAILY_LIMIT: z.coerce.number().int().positive().default(30),
 
   BOT_TRIGGER: z.enum(["mention", "always"]).default("mention"),
+  /** Let the bot send a Zalo sticker with its reply when the answer carries an emotion. */
+  BOT_STICKERS: z.stringbool().default(true),
   BOT_NAMES: z.string().default("").transform(csvList),
   HISTORY_LIMIT: z.coerce.number().int().min(1).max(100).default(20),
   GROUP_MEMBERS_CACHE_TTL_SEC: z.coerce.number().int().positive().default(600),

@@ -26,7 +26,15 @@ import { MemoryStore, threadPrefix } from "../../src/rag/index.js";
 import { createRedisClient, type RedisClient } from "../../src/redis/index.js";
 import { TavilyImageSearch, type ImageSearch } from "../../src/search/index.js";
 import type { Notifier } from "../../src/telegram/index.js";
-import type { ChatMessage, MessageQuote, OutgoingImage, OutgoingMessage, Person, ThreadRef } from "../../src/types/index.js";
+import type {
+  ChatMessage,
+  MessageQuote,
+  OutgoingImage,
+  OutgoingMessage,
+  OutgoingSticker,
+  Person,
+  ThreadRef,
+} from "../../src/types/index.js";
 import { extractUrls } from "../../src/zalo/normalize.js";
 import { HistoryStore, type GroupDirectory, type ZaloGateway } from "../../src/zalo/index.js";
 import { scenarios, type Scenario, type ScenarioMessage } from "./scenarios.js";
@@ -198,6 +206,33 @@ class SimulatedGateway implements ZaloGateway {
 
   public wasSentByBot(msgId: string): boolean {
     return this.sentIds.has(msgId);
+  }
+
+  /** No Zalo connection in simulation: every keyword resolves to one fake sticker. */
+  public async findStickers(keyword: string): Promise<readonly OutgoingSticker[]> {
+    const id = 1000 + (Math.abs([...keyword].reduce((h, ch) => h * 31 + (ch.codePointAt(0) ?? 0), 7)) % 1000);
+    return [{ id, cateId: 10, type: 1, text: keyword }];
+  }
+
+  public async sendSticker(thread: ThreadRef, sticker: OutgoingSticker): Promise<void> {
+    this.replies += 1;
+    out(`${c.green(c.bold(`🤖 ${this.self.name}:`))} ${c.magenta(`[🙂 sticker "${sticker.text}" id=${sticker.id}]`)}`);
+    const msgId = `bot-${Date.now()}-${this.replies}`;
+    this.sentIds.add(msgId);
+    this.messages.push({
+      msgId,
+      cliMsgId: msgId,
+      thread,
+      senderId: this.self.id,
+      senderName: this.self.name,
+      text: `[sticker: ${sticker.text}]`,
+      imageUrls: [],
+      links: [],
+      mentions: [],
+      quote: null,
+      timestamp: Date.now(),
+      isSelf: true,
+    });
   }
 
   public async sendImages(thread: ThreadRef, images: readonly OutgoingImage[], caption: string): Promise<void> {
