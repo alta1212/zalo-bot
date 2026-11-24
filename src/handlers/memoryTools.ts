@@ -1,5 +1,5 @@
-import type { SaveMemoryArgs, SearchMemoryArgs, ToolExecutor } from "../ai/index.js";
-import type { MemoryStore } from "../rag/index.js";
+import type { DeleteMemoryArgs, SaveMemoryArgs, SearchMemoryArgs, ToolExecutor, UpdateMemoryArgs } from "../ai/index.js";
+import { canChangeMemory, type MemoryStore } from "../rag/index.js";
 import type { JsonObject, MemoryRecord, Person, ThreadRef } from "../types/index.js";
 
 export interface ToolExecutorContext {
@@ -12,7 +12,7 @@ export interface ToolExecutorContext {
   readonly memory: MemoryStore;
 }
 
-export type MemoryToolExecutor = Pick<ToolExecutor, "saveMemory" | "searchMemory">;
+export type MemoryToolExecutor = Pick<ToolExecutor, "saveMemory" | "searchMemory" | "updateMemory" | "deleteMemory">;
 
 const NOT_FOUND_MESSAGE = "Không tìm thấy thông tin";
 
@@ -25,6 +25,20 @@ export function createToolExecutor(ctx: ToolExecutorContext): MemoryToolExecutor
   const isGroup = ctx.thread.kind === "group";
   const nameOf = (id: string): string => ctx.names.get(id) ?? (id === ctx.sender.id ? ctx.sender.name : id);
   const allowedIds = new Set<string>([ctx.sender.id, ...ctx.mentioned.map((p) => p.id), ...ctx.names.keys()]);
+  const editableRecords = new Map<string, string>();
+
+  const changeMemory = async (recordId: string, content: string | null): Promise<JsonObject> => {
+    const expectedContent = editableRecords.get(recordId);
+    if (expectedContent === undefined) {
+      return { success: false, message: "Chỉ có thể sửa hoặc xóa bản ghi có quyền chỉnh sửa tìm được trong lượt này." };
+    }
+    editableRecords.delete(recordId);
+    const changed = await ctx.memory.change({ thread: ctx.thread, senderId: ctx.sender.id, recordId, expectedContent, content });
+    if (!changed) {
+      return { success: false, message: "Bản ghi không còn khả dụng hoặc đã thay đổi. Hãy tra cứu lại trước khi tiếp tục." };
+    }
+    return { success: true, recordId };
+  };
 
   return {
     async saveMemory(args: SaveMemoryArgs): Promise<JsonObject> {
@@ -63,8 +77,20 @@ export function createToolExecutor(ctx: ToolExecutorContext): MemoryToolExecutor
         instruction: isGroup
           ? "Trả lời dựa trên các bản ghi này và tag những người liên quan bằng cú pháp trong trường 'tag'."
           : "Trả lời dựa trên các bản ghi này.",
-        results: hits.map((hit) => toToolRecord(hit.record, isGroup)),
+        results: hits.map(({ record }) => {
+          const editable = canChangeMemory(record, ctx.sender.id);
+          if (editable) editableRecords.set(record.id, record.content);
+          return { ...toToolRecord(record, isGroup), recordId: record.id, editable };
+        }),
       };
+    },
+
+    updateMemory(args: UpdateMemoryArgs): Promise<JsonObject> {
+      return changeMemory(args.recordId, args.content);
+    },
+
+    deleteMemory(args: DeleteMemoryArgs): Promise<JsonObject> {
+      return changeMemory(args.recordId, null);
     },
   };
 }

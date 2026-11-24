@@ -11,7 +11,7 @@ Service Node.js + TypeScript dùng [`zca-js`](https://github.com/RFS-ADRENO/zca-
 - **Ngữ cảnh**: `HISTORY_LIMIT` tin nhắn gần nhất (kèm ảnh, tải về rồi gửi base64 cho model).
 - **Nhóm**: map id → tên thành viên (cache Redis có TTL), chỉ trả lời theo `BOT_TRIGGER`, tag đúng người khi nhắc tới họ.
 - **Cá nhân**: chỉ lưu/tra cứu thông tin của người gửi, không tag.
-- **Tools**: `web_search` (của Codex, chạy phía OpenAI; tắt bằng `CODEX_WEB_SEARCH=false`), `save_memory`, `search_memory`, `search_images` (tìm ảnh qua Tavily, gửi tối đa 4 ảnh sau câu trả lời; chỉ bật khi có `TAVILY_API_KEY`), `get_stickers` (gửi kèm 1 sticker Zalo khi câu trả lời có cảm xúc; tắt bằng `BOT_STICKERS=false`).
+- **Tools**: `web_search` (của Codex, chạy phía OpenAI; tắt bằng `CODEX_WEB_SEARCH=false`), `save_memory`, `search_memory`, `update_memory`, `delete_memory`, `search_images` (tìm ảnh qua Tavily, gửi tối đa 4 ảnh sau câu trả lời; chỉ bật khi có `TAVILY_API_KEY`), `get_stickers` (gửi kèm 1 sticker Zalo khi câu trả lời có cảm xúc; tắt bằng `BOT_STICKERS=false`).
 - **Codex client**: gọi `/v1/responses` của codex-as-api, retry/backoff, cooldown khi 429, fallback sang model dự phòng (tuỳ chọn), cảnh báo Telegram khi quá tải (tối đa 1 lần / 10 phút).
 
 ## Lệnh /qr và /qr-meme (không qua AI)
@@ -146,6 +146,9 @@ Mặc định (`CODEX_BASE_URL` trống) bot tự chạy codex-as-api ngay trong
 Admin key cho `/auth/*` được sinh ngẫu nhiên mỗi lần chạy (hoặc lấy `CODEX_AS_API_ADMIN_KEY` nếu có). `auth.json` chứa refresh token ChatGPT, nên giữ Redis an toàn như với session Zalo.
 
 ### Trí nhớ (`src/rag`)
+
+Nhắn bot “Sửa món yêu thích của mình thành bún bò” hoặc “Quên món yêu thích của mình đi”. Bot tra bản ghi trong cuộc trò chuyện hiện tại rồi cập nhật nội dung hoặc xóa bản ghi. Trong nhóm, người đã nhờ lưu và người duy nhất được nói đến trong bản ghi có quyền sửa hoặc xóa. Xóa bộ nhớ chỉ tác động đến bản ghi của bot. Tin nhắn gốc vẫn nằm trong lịch sử Zalo.
+
 Mọi key được tách theo thread, không bao giờ truy vấn chéo:
 
 ```

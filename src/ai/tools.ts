@@ -5,6 +5,8 @@ import type { JsonObject } from "../types/index.js";
 export const TOOL_NAMES = {
   saveMemory: "save_memory",
   searchMemory: "search_memory",
+  updateMemory: "update_memory",
+  deleteMemory: "delete_memory",
   searchImages: "search_images",
   getStickers: "get_stickers",
 } as const;
@@ -29,6 +31,12 @@ export const searchMemoryArgsSchema = z.object({
 });
 export type SearchMemoryArgs = z.infer<typeof searchMemoryArgsSchema>;
 
+const deleteMemoryArgsSchema = z.object({ recordId: z.uuid() });
+export type DeleteMemoryArgs = z.infer<typeof deleteMemoryArgsSchema>;
+
+const updateMemoryArgsSchema = deleteMemoryArgsSchema.extend({ content: saveMemoryArgsSchema.shape.content });
+export type UpdateMemoryArgs = z.infer<typeof updateMemoryArgsSchema>;
+
 export const searchImagesArgsSchema = z.object({
   query: z.string().trim().min(1).max(300),
   count: z.coerce.number().int().min(1).max(MAX_SEARCH_IMAGES).default(MAX_SEARCH_IMAGES),
@@ -44,9 +52,16 @@ export type GetStickersArgs = z.infer<typeof getStickersArgsSchema>;
 export interface ToolExecutor {
   saveMemory(args: SaveMemoryArgs): Promise<JsonObject>;
   searchMemory(args: SearchMemoryArgs): Promise<JsonObject>;
+  updateMemory(args: UpdateMemoryArgs): Promise<JsonObject>;
+  deleteMemory(args: DeleteMemoryArgs): Promise<JsonObject>;
   searchImages(args: SearchImagesArgs): Promise<JsonObject>;
   getStickers(args: GetStickersArgs): Promise<JsonObject>;
 }
+
+const recordIdParameter = {
+  type: "string",
+  description: "ID của bản ghi đúng với yêu cầu, lấy từ kết quả search_memory trong lượt này có editable: true.",
+};
 
 export const memoryToolDeclarations: readonly ToolDeclaration[] = [
   {
@@ -92,6 +107,30 @@ export const memoryToolDeclarations: readonly ToolDeclaration[] = [
         },
       },
       required: ["query"],
+    },
+  },
+  {
+    name: TOOL_NAMES.updateMemory,
+    description: "Sửa nội dung của một bản ghi khi người gửi yêu cầu cập nhật hoặc đính chính rõ ràng. Tìm bản ghi trước bằng search_memory.",
+    parameters: {
+      type: "object",
+      properties: {
+        recordId: recordIdParameter,
+        content: {
+          type: "string",
+          description: "Toàn bộ nội dung sau khi sửa. Giữ nguyên các chi tiết không thuộc yêu cầu sửa.",
+        },
+      },
+      required: ["recordId", "content"],
+    },
+  },
+  {
+    name: TOOL_NAMES.deleteMemory,
+    description: "Xóa một bản ghi khi người gửi yêu cầu quên hoặc xóa thông tin cụ thể. Tìm bản ghi trước bằng search_memory.",
+    parameters: {
+      type: "object",
+      properties: { recordId: recordIdParameter },
+      required: ["recordId"],
     },
   },
 ];
@@ -158,6 +197,16 @@ export async function dispatchToolCall(
       const parsed = searchMemoryArgsSchema.safeParse(rawArgs);
       if (!parsed.success) return invalidArgs(name, parsed.error);
       return { ok: true, name, response: await executor.searchMemory(parsed.data) };
+    }
+    case TOOL_NAMES.updateMemory: {
+      const parsed = updateMemoryArgsSchema.safeParse(rawArgs);
+      if (!parsed.success) return invalidArgs(name, parsed.error);
+      return { ok: true, name, response: await executor.updateMemory(parsed.data) };
+    }
+    case TOOL_NAMES.deleteMemory: {
+      const parsed = deleteMemoryArgsSchema.safeParse(rawArgs);
+      if (!parsed.success) return invalidArgs(name, parsed.error);
+      return { ok: true, name, response: await executor.deleteMemory(parsed.data) };
     }
     case TOOL_NAMES.searchImages: {
       const parsed = searchImagesArgsSchema.safeParse(rawArgs);

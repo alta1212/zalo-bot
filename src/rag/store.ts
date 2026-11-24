@@ -21,6 +21,24 @@ const memoryRecordSchema = z.object({
   createdAt: z.string(),
 });
 
+// Compare the raw value read by the caller before writing or removing any keys.
+const CHANGE_MEMORY_SCRIPT = `
+local id = ARGV[1]
+if redis.call('HGET', KEYS[1], id) ~= ARGV[2] then
+  return 0
+end
+if ARGV[3] ~= '' then
+  redis.call('HSET', KEYS[1], id, ARGV[3])
+else
+  redis.call('ZREM', KEYS[2], id)
+  for i = 3, #KEYS do
+    redis.call('SREM', KEYS[i], id)
+  end
+  redis.call('HDEL', KEYS[1], id)
+end
+return 1
+`;
+
 export interface SaveMemoryInput {
   readonly thread: ThreadRef;
   readonly content: string;
@@ -41,6 +59,15 @@ export interface SearchMemoryInput {
 export interface MemorySearchHit {
   readonly record: MemoryRecord;
   readonly score: number;
+}
+
+export interface ChangeMemoryInput {
+  readonly thread: ThreadRef;
+  readonly senderId: string;
+  readonly recordId: string;
+  readonly expectedContent: string;
+  /** Replacement content, or null to delete the record. */
+  readonly content: string | null;
 }
 
 /**
@@ -83,6 +110,29 @@ export class MemoryStore {
       "Memory saved",
     );
     return record;
+  }
+
+  public async change(input: ChangeMemoryInput): Promise<boolean> {
+    const prefix = threadPrefix(input.thread);
+    const recordsKey = `${prefix}:records`;
+    const raw = await this.redis.hget<string>(recordsKey, input.recordId);
+    if (typeof raw !== "string") return false;
+    const record = safeParseJson(raw, memoryRecordSchema);
+    if (
+      !record || record.id !== input.recordId || record.threadId !== input.thread.id ||
+      record.threadType !== input.thread.kind || record.content !== input.expectedContent ||
+      !canChangeMemory(record, input.senderId)
+    ) return false;
+
+    const replacement = input.content === null ? "" : JSON.stringify({ ...record, content: input.content });
+    const keys = input.content === null
+      ? [recordsKey, `${prefix}:timeline`, ...record.subjects.map(({ id }) => `${prefix}:user:${id}`)]
+      : [recordsKey];
+    const changed = await this.redis.eval<string[], number>(CHANGE_MEMORY_SCRIPT, keys, [record.id, raw, replacement]);
+    if (changed !== 1) return false;
+
+    log.info({ thread: input.thread, recordId: record.id }, input.content === null ? "Memory deleted" : "Memory updated");
+    return true;
   }
 
   public async search(input: SearchMemoryInput): Promise<MemorySearchHit[]> {
@@ -132,6 +182,10 @@ export class MemoryStore {
     }
     return records;
   }
+}
+
+export function canChangeMemory(record: MemoryRecord, senderId: string): boolean {
+  return record.authorId === senderId || (record.subjects.length === 1 && record.subjects[0]?.id === senderId);
 }
 
 export function threadPrefix(thread: ThreadRef): string {

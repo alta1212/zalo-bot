@@ -38,6 +38,8 @@ export type {
   ToolExecutor,
   SaveMemoryArgs,
   SearchMemoryArgs,
+  UpdateMemoryArgs,
+  DeleteMemoryArgs,
   SearchImagesArgs,
   GetStickersArgs,
   ToolName,
