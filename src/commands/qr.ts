@@ -43,7 +43,7 @@ export function parseAmount(raw: string): number | null {
   }
   if (!Number.isFinite(value)) return null;
   const amount = Math.round(value);
-  return amount >= 1 && amount <= MAX_AMOUNT ? amount : null;
+  return amount >= 0 && amount <= MAX_AMOUNT ? amount : null;
 }
 
 /** Returns the `/qr` or `/qr-meme` command in `message` (after any mentions), or null if it is not one. */

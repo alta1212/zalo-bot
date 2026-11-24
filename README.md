@@ -29,7 +29,7 @@ Bot gửi ảnh trả về vào cuộc chat. Hai lệnh dùng chung quy tắc d�
 | Chat riêng | Người kia (không cần tag) | Gửi ảnh QR |
 | Chat riêng | Chính chủ tài khoản gõ tay | Gửi ảnh QR vào cuộc chat đó |
 
-Số tiền nhận: `10000`, `10.000`, `10,000`, `50k`, `1.5tr`, `2m`, `85kđ` (1đ – 1 tỷ). Sai cú pháp → người khác nhận hướng dẫn; chính chủ gõ sai hoặc lỗi lấy QR → chỉ báo qua Telegram (khách không thấy).
+Số tiền nhận: `10000`, `10.000`, `10,000`, `50k`, `1.5tr`, `2m`, `85kđ` (0đ – 1 tỷ). Sai cú pháp → người khác nhận hướng dẫn; chính chủ gõ sai hoặc lỗi lấy QR → chỉ báo qua Telegram (khách không thấy).
 
 Để nhận được tin do chính chủ gõ, bot bật `selfListen` của zca-js. Tin của chính tài khoản **không bao giờ** được gửi cho AI; tin bot tự gửi (Zalo echo lại) được nhận diện và bỏ qua.
 
@@ -128,7 +128,6 @@ Xem [`.env.example`](./.env.example). Thiếu/sai biến bắt buộc → app d�
 - Gọi `POST {CODEX_BASE_URL}/responses` (OpenAI Responses API) bằng `fetch`, không dùng SDK: `instructions` = system prompt, `input` = các item `message` (ảnh là `input_image` data URI base64), `function_call`, `function_call_output`.
 - Dùng Responses thay vì Chat Completions vì codex-as-api không cho tool `web_search` ở `/v1/chat/completions`. Có web search thì gửi kèm `responses_lite: false` (chế độ lite không hỗ trợ web search).
 - `web_search` do OpenAI chạy phía server: model tự tìm rồi trả lời trong cùng một lượt; bot chỉ đếm số lần tìm để log. Link markdown trong câu trả lời được đổi thành `tiêu đề (url)` và bỏ `utm_source=openai`.
-- `scripts/patch-codex-as-api.mjs` (chạy ở `postinstall`) vá 2 lỗi của codex-as-api 1.0.1 làm web search trả 502: nguồn không có URL (dữ liệu thời tiết nội bộ của OpenAI) và sự kiện trích dẫn `response.output_text.annotation.added` bị coi là không hỗ trợ. Bỏ script khi thư viện sửa gốc.
 - `429` → cooldown model (ưu tiên header `Retry-After`) → chuyển model dự phòng.
 - `5xx/408`, timeout, lỗi mạng → retry tối đa 2 lần (500ms → 1500ms) rồi chuyển model.
 - `400/404/422` → không retry, trả lỗi. `401/403` → thường do login Codex hết hạn → chuyển model, log lỗi.

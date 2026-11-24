@@ -4,8 +4,6 @@
 FROM node:20-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
-# postinstall patches codex-as-api (see scripts/patch-codex-as-api.mjs)
-COPY scripts/patch-codex-as-api.mjs ./scripts/
 RUN npm ci
 COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
@@ -15,7 +13,6 @@ RUN npm run build
 FROM node:20-bookworm-slim AS prod-deps
 WORKDIR /app
 COPY package.json package-lock.json ./
-COPY scripts/patch-codex-as-api.mjs ./scripts/
 RUN npm ci --omit=dev && npm cache clean --force
 
 # ---------- 3. runtime ----------
