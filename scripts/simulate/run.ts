@@ -283,7 +283,7 @@ class SimulatedGateway implements ZaloGateway {
       text: message.text,
       imageUrls: [],
       links: [],
-      mentions: message.mentions.map((m) => ({ ...m, isAll: false })),
+      mentions: message.mentions.map((m) => ({ ...m, isAll: m.uid === "-1" })),
       quote: null,
       timestamp: Date.now(),
       isSelf: true,

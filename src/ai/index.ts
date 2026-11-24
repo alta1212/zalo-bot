@@ -44,5 +44,5 @@ export type {
   GetStickersArgs,
   ToolName,
 } from "./tools.js";
-export { buildSystemInstruction, buildMessages, formatMessageLine, MENTION_TOKEN_REGEX } from "./prompt.js";
+export { buildSystemInstruction, buildMessages, formatMessageLine, MENTION_TOKEN_REGEX, MENTION_ALL_TOKEN, MENTION_ALL_UID, isMentionAllToken } from "./prompt.js";
 export type { PromptContext, PromptImage, PromptLink, PromptMessage, PromptQuote } from "./prompt.js";

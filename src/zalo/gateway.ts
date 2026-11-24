@@ -143,7 +143,7 @@ export class ZcaGateway implements ZaloGateway {
       text: message.text,
       imageUrls: [],
       links: [],
-      mentions: message.mentions.map((m) => ({ ...m, isAll: false })),
+      mentions: message.mentions.map((m) => ({ ...m, isAll: m.uid === "-1" })),
       quote: replyTo
         ? {
             msgId: replyTo.msgId,

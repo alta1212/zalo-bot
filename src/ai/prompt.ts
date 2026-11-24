@@ -55,6 +55,15 @@ export interface PromptContext {
 /** Syntax the model must use to tag someone; converted to a real Zalo mention by the handler. */
 export const MENTION_TOKEN_EXAMPLE = "<@USER_ID>";
 export const MENTION_TOKEN_REGEX = /<@([0-9A-Za-z_.-]+)>/g;
+/** Token the model uses to tag everyone in a group ("@All"). */
+export const MENTION_ALL_TOKEN = "<@all>";
+/** Zalo's uid for an "@All" mention (zca-js sends it with mention type 1). */
+export const MENTION_ALL_UID = "-1";
+
+/** True if the id captured from a mention token means "tag everyone" (`<@all>` or `<@-1>`). */
+export function isMentionAllToken(uid: string): boolean {
+  return uid.toLowerCase() === "all" || uid === MENTION_ALL_UID;
+}
 
 const MAX_MEMBERS_IN_PROMPT = 150;
 
@@ -280,6 +289,13 @@ export function buildSystemInstruction(ctx: PromptContext): string {
       "- Không tag ID không nằm trong danh sách thành viên.",
       "- Không tag một người chỉ vì họ xuất hiện trong nội dung được trích dẫn nếu không thực sự cần nhắc đến họ.",
       "",
+      "TAG CẢ NHÓM (@All):",
+      `- Khi cần gọi/thông báo cho cả nhóm (ví dụ: "tag cả nhóm", "gọi mọi người", "thông báo cho tất cả"), dùng DUY NHẤT một token ${MENTION_ALL_TOKEN}. Hệ thống sẽ chuyển thành @All và Zalo sẽ thông báo cho mọi thành viên.`,
+      `- Tuyệt đối KHÔNG tag lần lượt từng thành viên bằng nhiều <@USER_ID> để thay cho ${MENTION_ALL_TOKEN}.`,
+      `- Ví dụ đúng: "${MENTION_ALL_TOKEN} tối nay 8h họp nha mọi người." Ví dụ sai: "<@111> <@222> <@333> tối nay 8h họp nha."`,
+      `- Chỉ dùng ${MENTION_ALL_TOKEN} khi thật sự cần gọi cả nhóm hoặc khi được yêu cầu; không dùng trong câu trả lời bình thường. Không tự viết "@All" bằng văn bản thường.`,
+      `- Nếu chỉ cần gọi một vài người cụ thể, vẫn tag riêng từng người bằng <@USER_ID>.`,
+      "",
     );
 
     const members = ctx.members.slice(0, MAX_MEMBERS_IN_PROMPT);
@@ -305,7 +321,7 @@ export function buildSystemInstruction(ctx: PromptContext): string {
       `- Người đang trò chuyện là ${ctx.sender.name} (ID: ${ctx.sender.id}).`,
       "- Chỉ lưu và tra cứu thông tin cá nhân thuộc về chính người đang trò chuyện.",
       "- Không tự động lưu thông tin cá nhân của người thứ ba được nhắc đến trong cuộc trò chuyện.",
-      "- Không sử dụng cú pháp mention <@USER_ID> trong chat riêng.",
+      `- Không sử dụng cú pháp mention <@USER_ID> hoặc ${MENTION_ALL_TOKEN} trong chat riêng.`,
       "- Không cần tag người gửi trong câu trả lời.",
     );
   }
@@ -345,7 +361,7 @@ export function buildSystemInstruction(ctx: PromptContext): string {
     "- Nếu sử dụng thông tin cũ, đã xác định đúng nguồn và thời điểm chưa?",
     "- Nếu cần lưu hoặc tìm bộ nhớ, đã gọi đúng function chưa?",
     "- Nếu dùng công cụ, đã có kết quả thực tế trước khi thông báo hoàn thành chưa?",
-    "- Nếu là nhóm chat, mọi mention có đúng cú pháp và ID không?",
+    `- Nếu là nhóm chat, mọi mention có đúng cú pháp và ID không? Nếu cần gọi cả nhóm, đã dùng ${MENTION_ALL_TOKEN} thay vì tag từng người chưa?`,
     "- Câu trả lời có tự nhiên, đúng trọng tâm và không lặp lại không?",
     "- Nếu là tán gẫu, đã có phản hồi phù hợp và đủ tự nhiên để duy trì cuộc trò chuyện chưa?",
     "",

@@ -1,10 +1,11 @@
-import { MENTION_TOKEN_REGEX } from "../ai/index.js";
+import { MENTION_ALL_UID, MENTION_TOKEN_REGEX, isMentionAllToken } from "../ai/index.js";
 import type { OutgoingMessage, ThreadKind } from "../types/index.js";
 
 /**
  * Converts `<@USER_ID>` tokens produced by the model into Zalo mentions.
  * - group: known ids become `@Name` with a real mention (pos/len); unknown ids become plain names or are removed.
- * - user (direct chat): tokens become plain names, no mention metadata.
+ *   `<@all>` becomes `@All` with Zalo's tag-everyone mention (uid "-1").
+ * - user (direct chat): tokens become plain names, no mention metadata; `<@all>` is removed.
  */
 export function renderReply(
   rawText: string,
@@ -21,6 +22,15 @@ export function renderReply(
     output += rawText.slice(cursor, start);
     cursor = start + match[0].length;
     if (!uid) continue;
+
+    if (isMentionAllToken(uid)) {
+      if (threadKind === "group") {
+        const label = "@All";
+        mentions.push({ uid: MENTION_ALL_UID, pos: output.length, len: label.length });
+        output += label;
+      }
+      continue;
+    }
 
     const name = names.get(uid);
     if (!name) continue;
