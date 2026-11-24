@@ -43,6 +43,52 @@ const MAI: Person = { id: "100000000000000004", name: "Mai" };
 
 export const scenarios: readonly Scenario[] = [
   {
+    name: "tone-direct",
+    description: "Giọng chat riêng khi được nhờ sửa code và khi người dùng bổ sung yêu cầu",
+    threadKind: "user",
+    threadName: "Nam",
+    bot: BOT,
+    members: [BOT, NAM],
+    history: [],
+    turns: [
+      {
+        from: NAM.id,
+        text: "Gom logic với giao diện chat Zalo vào thư mục zalo riêng trong service và ui nhé. Danh sách chat giữ nguyên, chỉ gắn icon Zalo lên avatar ở danh sách chat và danh sách tài khoản.",
+      },
+      { from: NAM.id, text: "Ừ, icon nhỏ ở góc dưới bên phải là được nha." },
+    ],
+  },
+  {
+    name: "tone-group",
+    description: "Bắt nhịp khi bị trêu trong nhóm và giữ đúng mention khi trả lời",
+    threadKind: "group",
+    threadName: "Team Đi Ăn",
+    bot: BOT,
+    members: [BOT, LAN, NAM, MAI],
+    history: [
+      { from: NAM.id, text: "@Trợ Lý thấy @Lan hay @Mai lên ảnh xinh hơn?", tags: [BOT.id, LAN.id, MAI.id] },
+      { from: BOT.id, text: "Cả @Lan với @Mai đều xinh nhất nhóm, đồng hạng nhất luôn!", tags: [LAN.id, MAI.id] },
+    ],
+    turns: [
+      { from: LAN.id, text: "@Trợ Lý nghe thảo mai quá nha 😂", tags: [BOT.id] },
+      { from: MAI.id, text: "@Trợ Lý thế ai hạng 1 ai hạng 2, chốt đi", tags: [BOT.id] },
+    ],
+  },
+  {
+    name: "birthday-context",
+    description: "Suy ra ngày sinh nhật từ chữ ‘mai’ trong tin nhắn hôm qua",
+    threadKind: "group",
+    threadName: "Team Đi Ăn",
+    bot: BOT,
+    members: [BOT, LAN, NAM, HUNG],
+    history: [
+      { from: LAN.id, text: "@Nam mai sinh nhật Hùng đó, nhớ mua quà nha", tags: [NAM.id], minutesAgo: 1440 },
+    ],
+    turns: [
+      { from: LAN.id, text: "Trợ lý ơi sinh nhật Hùng là hôm nào nhỉ?" },
+    ],
+  },
+  {
     name: "group",
     description: "Nhóm 'Team Đi Ăn': ghi nhớ, đọc ảnh trong lịch sử, tra cứu + tag, không tìm thấy, gọi tên không tag",
     threadKind: "group",

@@ -66,7 +66,7 @@ export const memoryToolDeclarations: readonly ToolDeclaration[] = [
           type: "array",
           items: { type: "string" },
           description:
-            "Danh sách user id của những người mà thông tin nói về (người gửi và/hoặc người được tag). Lấy id từ ngữ cảnh.",
+            "Danh sách user id của những người mà thông tin nói về, kể cả người chỉ được nhắc tên. Lấy id từ ngữ cảnh.",
         },
       },
       required: ["content", "subjectUserIds"],
@@ -76,7 +76,7 @@ export const memoryToolDeclarations: readonly ToolDeclaration[] = [
     name: TOOL_NAMES.searchMemory,
     description:
       "Tìm thông tin đã được ghi nhớ trước đó trong cuộc trò chuyện hiện tại. " +
-      "Gọi khi người dùng hỏi về điều đã được nhờ nhớ, hoặc hỏi thông tin về một người.",
+      "Gọi khi người dùng hỏi điều đã nhờ lưu hoặc khi lịch sử chat không đủ để trả lời câu hỏi về một người.",
     parameters: {
       type: "object",
       properties: {
