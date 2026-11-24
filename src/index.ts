@@ -8,7 +8,7 @@ import { createRedisClient } from "./redis/index.js";
 import { TavilyImageSearch } from "./search/index.js";
 import { TelegramNotifier } from "./telegram/index.js";
 import { toError } from "./utils/index.js";
-import { GroupMemberService, HistoryStore, SessionStore, ZaloConnection } from "./zalo/index.js";
+import { GroupMemberService, HistoryStore, SessionStore, StickerService, ZaloConnection } from "./zalo/index.js";
 
 function loadConfigOrExit(): AppConfig {
   try {
@@ -50,6 +50,7 @@ async function main(): Promise<void> {
   const history = new HistoryStore(redis, Math.max(config.HISTORY_LIMIT * 2, 40));
   const members = new GroupMemberService(redis, config.GROUP_MEMBERS_CACHE_TTL_SEC);
   const sessionStore = new SessionStore(redis);
+  const stickers = new StickerService();
   const imageSearch = config.TAVILY_API_KEY
     ? new TavilyImageSearch({
         apiKey: config.TAVILY_API_KEY,
@@ -64,6 +65,7 @@ async function main(): Promise<void> {
     sessionStore,
     history,
     members,
+    stickers,
     notifier,
     qrMaxAttempts: config.ZALO_QR_MAX_ATTEMPTS,
     qrPauseMs: config.ZALO_QR_PAUSE_MS,
@@ -95,7 +97,10 @@ async function main(): Promise<void> {
     setTimeout(() => process.exit(1), 5_000).unref();
   });
 
-  logger.info({ trigger: config.BOT_TRIGGER, historyLimit: config.HISTORY_LIMIT }, "Zalo bot starting");
+  logger.info(
+    { trigger: config.BOT_TRIGGER, historyLimit: config.HISTORY_LIMIT, stickers: config.BOT_STICKERS },
+    "Zalo bot starting",
+  );
   await connection.run();
 }
 

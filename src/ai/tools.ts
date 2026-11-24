@@ -6,10 +6,14 @@ export const TOOL_NAMES = {
   saveMemory: "save_memory",
   searchMemory: "search_memory",
   searchImages: "search_images",
+  getStickers: "get_stickers",
 } as const;
 
 /** Max images sent for one message (across all search_images calls). */
 export const MAX_SEARCH_IMAGES = 4;
+
+/** Max stickers sent for one reply (one sticker is plenty for an emotion). */
+export const MAX_REPLY_STICKERS = 1;
 
 export type ToolName = (typeof TOOL_NAMES)[keyof typeof TOOL_NAMES];
 
@@ -31,11 +35,17 @@ export const searchImagesArgsSchema = z.object({
 });
 export type SearchImagesArgs = z.infer<typeof searchImagesArgsSchema>;
 
+export const getStickersArgsSchema = z.object({
+  keyword: z.string().trim().min(1).max(50),
+});
+export type GetStickersArgs = z.infer<typeof getStickersArgsSchema>;
+
 /** Implemented by the handler layer, bound to the current thread + sender. */
 export interface ToolExecutor {
   saveMemory(args: SaveMemoryArgs): Promise<JsonObject>;
   searchMemory(args: SearchMemoryArgs): Promise<JsonObject>;
   searchImages(args: SearchImagesArgs): Promise<JsonObject>;
+  getStickers(args: GetStickersArgs): Promise<JsonObject>;
 }
 
 export const memoryToolDeclarations: readonly ToolDeclaration[] = [
@@ -108,6 +118,26 @@ export const imageSearchToolDeclaration: ToolDeclaration = {
   },
 };
 
+export const stickerToolDeclaration: ToolDeclaration = {
+  name: TOOL_NAMES.getStickers,
+  description:
+    "Tìm sticker Zalo theo từ khoá cảm xúc và gửi kèm câu trả lời (tối đa 1 sticker mỗi tin nhắn). " +
+    "Gọi khi câu trả lời có cảm xúc rõ ràng (vui, buồn, giận, ngạc nhiên, chào, cảm ơn, trêu đùa…) và một sticker sẽ làm tin nhắn sinh động hơn. " +
+    "Hệ thống tự gửi sticker ngay sau câu trả lời của bạn.",
+  parameters: {
+    type: "object",
+    properties: {
+      keyword: {
+        type: "string",
+        description:
+          "Từ khoá cảm xúc tiếng Việt, ngắn gọn 1-2 từ (vd: 'vui', 'buồn', 'cười', 'giận', 'yêu', 'chào', 'cảm ơn', 'ngạc nhiên'). " +
+          "Không mô tả dài, không dùng tên nhân vật.",
+      },
+    },
+    required: ["keyword"],
+  },
+};
+
 export type ToolDispatchResult =
   | { readonly ok: true; readonly name: ToolName; readonly response: JsonObject }
   | { readonly ok: false; readonly name: string; readonly response: JsonObject };
@@ -133,6 +163,11 @@ export async function dispatchToolCall(
       const parsed = searchImagesArgsSchema.safeParse(rawArgs);
       if (!parsed.success) return invalidArgs(name, parsed.error);
       return { ok: true, name, response: await executor.searchImages(parsed.data) };
+    }
+    case TOOL_NAMES.getStickers: {
+      const parsed = getStickersArgsSchema.safeParse(rawArgs);
+      if (!parsed.success) return invalidArgs(name, parsed.error);
+      return { ok: true, name, response: await executor.getStickers(parsed.data) };
     }
     default:
       return { ok: false, name, response: { error: `Unknown tool: ${name}` } };

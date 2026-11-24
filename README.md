@@ -11,7 +11,7 @@ Service Node.js + TypeScript dùng [`zca-js`](https://github.com/RFS-ADRENO/zca-
 - **Ngữ cảnh**: `HISTORY_LIMIT` tin nhắn gần nhất (kèm ảnh, tải về rồi gửi base64 cho model).
 - **Nhóm**: map id → tên thành viên (cache Redis có TTL), chỉ trả lời theo `BOT_TRIGGER`, tag đúng người khi nhắc tới họ.
 - **Cá nhân**: chỉ lưu/tra cứu thông tin của người gửi, không tag.
-- **Tools**: `web_search` (của Codex, chạy phía OpenAI; tắt bằng `CODEX_WEB_SEARCH=false`), `save_memory`, `search_memory`, `search_images` (tìm ảnh qua Tavily, gửi tối đa 4 ảnh sau câu trả lời; chỉ bật khi có `TAVILY_API_KEY`).
+- **Tools**: `web_search` (của Codex, chạy phía OpenAI; tắt bằng `CODEX_WEB_SEARCH=false`), `save_memory`, `search_memory`, `search_images` (tìm ảnh qua Tavily, gửi tối đa 4 ảnh sau câu trả lời; chỉ bật khi có `TAVILY_API_KEY`), `get_stickers` (gửi kèm 1 sticker Zalo khi câu trả lời có cảm xúc; tắt bằng `BOT_STICKERS=false`).
 - **Codex client**: gọi `/v1/responses` của codex-as-api, retry/backoff, cooldown khi 429, fallback sang model dự phòng (tuỳ chọn), cảnh báo Telegram khi quá tải (tối đa 1 lần / 10 phút).
 
 ## Lệnh /qr và /qr-meme (không qua AI)
@@ -107,6 +107,7 @@ Xem [`.env.example`](./.env.example). Thiếu/sai biến bắt buộc → app d�
 | `HISTORY_LIMIT` | | `20` | Số tin nhắn ngữ cảnh |
 | `GROUP_MEMBERS_CACHE_TTL_SEC` | | `600` | TTL cache thành viên nhóm |
 | `MAX_CONTEXT_IMAGES` | | `6` | Số ảnh tối đa gửi cho model |
+| `BOT_STICKERS` | | `true` | Bật tool `get_stickers` (gửi kèm sticker thể hiện cảm xúc) |
 | `TAVILY_API_KEY` | | | API key Tavily cho tool `search_images`; để trống = tắt tìm ảnh |
 | `IMAGE_SEARCH_DAILY_LIMIT` | | `30` | Số lượt tìm ảnh tối đa mỗi ngày (giờ VN, đếm trên Redis) |
 | `ZALO_QR_MAX_ATTEMPTS` | | `10` | |
@@ -157,6 +158,9 @@ Tìm kiếm: lọc theo index userId (nếu có) + chấm điểm theo từ kho�
 
 ### Tìm ảnh (`src/search`)
 Model gọi `search_images(query, count ≤ 4)` khi người dùng nhờ tìm/gửi ảnh. Bot gọi Tavily `/search` với `include_images`, tải song song các ảnh ứng viên (chặn SSRF qua mọi redirect, tối đa 5MB, chỉ nhận JPEG/PNG/WebP theo magic bytes), giữ tối đa 4 ảnh hợp lệ rồi gửi thành một tin ngay sau câu trả lời chữ. Mỗi lượt tìm tốn 1 credit Tavily; số lượt mỗi ngày bị giới hạn bởi `IMAGE_SEARCH_DAILY_LIMIT` (key Redis `imgsearch:count:YYYY-MM-DD`). Lỗi Tavily / hết lượt / gửi ảnh lỗi đều báo Telegram.
+
+### Sticker cảm xúc (`src/zalo/stickers.ts`)
+Model gọi `get_stickers(keyword)` với một từ khoá cảm xúc ngắn ("vui", "buồn", "cười"…) khi câu trả lời có cảm xúc rõ. Bot tra `getStickers` → `getStickersDetail` của Zalo (tối đa 6 id, cache trong RAM 1 giờ theo từ khoá đã bỏ dấu), chọn ngẫu nhiên 1 sticker trong các ứng viên để không lặp lại, rồi gửi bằng `sendSticker` ngay sau câu trả lời chữ. Tối đa 1 sticker/tin nhắn; không tìm được hoặc gửi lỗi thì chỉ ghi log, câu trả lời chữ vẫn giữ nguyên.
 
 ### Tag người dùng
 Model được yêu cầu viết `<@USER_ID>`; handler đổi thành `@Tên` kèm mention Zalo (pos/len). Id không có trong danh sách thành viên sẽ bị bỏ. Chat cá nhân chỉ hiển thị tên.

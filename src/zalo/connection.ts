@@ -7,6 +7,7 @@ import { loginToZalo, QrLoginPausedError } from "./auth.js";
 import { ZcaGateway, type ZaloGateway } from "./gateway.js";
 import type { HistoryStore } from "./historyStore.js";
 import type { GroupMemberService } from "./members.js";
+import type { StickerService } from "./stickers.js";
 import type { SessionStore } from "./session.js";
 
 const log = childLogger("zalo.connection");
@@ -20,6 +21,7 @@ export interface ZaloConnectionDeps {
   readonly sessionStore: SessionStore;
   readonly history: HistoryStore;
   readonly members: GroupMemberService;
+  readonly stickers: StickerService;
   readonly notifier: Notifier;
   readonly qrMaxAttempts: number;
   readonly qrPauseMs: number;
@@ -54,7 +56,7 @@ export class ZaloConnection {
         log.info({ selfId: self.id, selfName: self.name, method }, "Zalo login complete");
         backoff = MIN_BACKOFF_MS;
 
-        const gateway = new ZcaGateway(api, self, this.deps.history, this.deps.members);
+        const gateway = new ZcaGateway(api, self, this.deps.history, this.deps.members, this.deps.stickers);
         this.currentApi = api;
         const closed = await this.listen(api, gateway);
         this.currentApi = null;

@@ -82,6 +82,15 @@ export interface OutgoingImage {
   readonly height?: number;
 }
 
+/** A Zalo sticker the bot can send (ids come from Zalo's sticker catalogue). */
+export interface OutgoingSticker {
+  readonly id: number;
+  readonly cateId: number;
+  readonly type: number;
+  /** Label of the sticker as returned by Zalo (used for logs and history, may be empty). */
+  readonly text: string;
+}
+
 /** Outgoing text message, with mentions already resolved to positions. */
 export interface OutgoingMessage {
   readonly text: string;

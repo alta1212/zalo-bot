@@ -48,6 +48,8 @@ export interface PromptContext {
   readonly imageSearch: boolean;
   /** Whether Codex's hosted web search is available. */
   readonly webSearch: boolean;
+  /** Whether the get_stickers tool is available. */
+  readonly stickers: boolean;
 }
 
 /** Syntax the model must use to tag someone; converted to a real Zalo mention by the handler. */
@@ -101,6 +103,18 @@ export function buildSystemInstruction(ctx: PromptContext): string {
       "- Khi người dùng nhờ tìm / gửi / cho xem ảnh về một thứ gì đó → gọi search_images (tối đa 4 ảnh, theo số lượng người dùng yêu cầu).",
       '- Ảnh tìm được sẽ được hệ thống tự gửi ngay sau câu trả lời của bạn: chỉ cần trả lời ngắn gọn (vd: "Ảnh Goku Ultra Instinct đây nè"), KHÔNG chèn link ảnh, không mô tả ảnh vì bạn không nhìn thấy chúng.',
       "- Nếu công cụ báo không tìm được / hết lượt / lỗi → nói thật với người dùng, không bịa.",
+    );
+  }
+
+  if (ctx.stickers) {
+    lines.push(
+      "",
+      "STICKER (THỂ HIỆN CẢM XÚC):",
+      "- Khi câu trả lời của bạn có cảm xúc rõ ràng (vui, buồn, cười, giận, ngạc nhiên, chào hỏi, cảm ơn, chúc mừng, trêu đùa…) → gọi get_stickers với một từ khoá cảm xúc ngắn (vd: 'vui', 'cười', 'buồn', 'giận', 'chào', 'cảm ơn', 'yêu', 'ngạc nhiên').",
+      "- Sticker là GIA VỊ, không phải mặc định: chỉ dùng khi thật sự có cảm xúc, khoảng 1 trong vài tin nhắn. Câu trả lời nghiêm túc, tra cứu thông tin, số liệu, hướng dẫn → KHÔNG gửi sticker.",
+      "- Mỗi tin nhắn tối đa 1 sticker, gọi get_stickers nhiều nhất 1 lần.",
+      "- Hệ thống tự gửi sticker ngay sau câu trả lời: KHÔNG mô tả sticker, không viết 'gửi sticker cho bạn nè', cứ trả lời như bình thường.",
+      "- Nếu công cụ báo không tìm được sticker → trả lời bình thường, không nhắc tới chuyện đó.",
     );
   }
 

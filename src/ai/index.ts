@@ -25,7 +25,22 @@ export {
 export type { AiErrorKind, ExhaustedAttempt } from "./errors.js";
 export { runConversation } from "./agent.js";
 export type { ConversationInput, ConversationResult } from "./agent.js";
-export { TOOL_NAMES, MAX_SEARCH_IMAGES, memoryToolDeclarations, imageSearchToolDeclaration, dispatchToolCall } from "./tools.js";
-export type { ToolExecutor, SaveMemoryArgs, SearchMemoryArgs, SearchImagesArgs, ToolName } from "./tools.js";
+export {
+  TOOL_NAMES,
+  MAX_SEARCH_IMAGES,
+  MAX_REPLY_STICKERS,
+  memoryToolDeclarations,
+  imageSearchToolDeclaration,
+  stickerToolDeclaration,
+  dispatchToolCall,
+} from "./tools.js";
+export type {
+  ToolExecutor,
+  SaveMemoryArgs,
+  SearchMemoryArgs,
+  SearchImagesArgs,
+  GetStickersArgs,
+  ToolName,
+} from "./tools.js";
 export { buildSystemInstruction, buildMessages, formatMessageLine, MENTION_TOKEN_REGEX } from "./prompt.js";
 export type { PromptContext, PromptImage, PromptLink, PromptMessage, PromptQuote } from "./prompt.js";
