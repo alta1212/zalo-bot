@@ -14,8 +14,8 @@ export const TOOL_NAMES = {
 
 /** Max messages get_chat_history returns (Zalo cloud history: 4 pages × 50). */
 export const MAX_HISTORY_MESSAGES = 200;
-/** Longest time window get_chat_history accepts, in minutes (24h). */
-export const MAX_HISTORY_MINUTES = 24 * 60;
+/** Longest time window get_chat_history looks at, in minutes (7 days); longer requests are clamped. */
+export const MAX_HISTORY_MINUTES = 7 * 24 * 60;
 /** Messages returned when the model gives neither `count` nor `minutes`. */
 export const DEFAULT_HISTORY_MESSAGES = 100;
 
@@ -56,9 +56,17 @@ export const getStickersArgsSchema = z.object({
 });
 export type GetStickersArgs = z.infer<typeof getStickersArgsSchema>;
 
+// Out-of-range values are clamped instead of rejected: a rejected call makes the model give up and
+// answer from the short context ("từ 22h hôm kia đến giờ" is > 24h but still worth summarising).
 export const getChatHistoryArgsSchema = z.object({
-  minutes: z.coerce.number().int().min(1).max(MAX_HISTORY_MINUTES).optional(),
-  count: z.coerce.number().int().min(1).max(MAX_HISTORY_MESSAGES).optional(),
+  minutes: z.coerce
+    .number()
+    .transform((v) => Math.min(Math.max(Math.round(v), 1), MAX_HISTORY_MINUTES))
+    .optional(),
+  count: z.coerce
+    .number()
+    .transform((v) => Math.min(Math.max(Math.round(v), 1), MAX_HISTORY_MESSAGES))
+    .optional(),
 });
 export type GetChatHistoryArgs = z.infer<typeof getChatHistoryArgsSchema>;
 
@@ -204,8 +212,9 @@ export const chatHistoryToolDeclaration: ToolDeclaration = {
       minutes: {
         type: "integer",
         description:
-          `Lấy tin trong bao nhiêu phút gần đây (1-${MAX_HISTORY_MINUTES}). Vd: '2 tiếng qua' → 120, '30 phút' → 30, ` +
-          "'hôm nay' → số phút từ 00:00 hôm nay đến giờ hiện tại. Bỏ trống nếu người dùng nói theo số tin.",
+          "Lấy tin trong bao nhiêu phút gần đây. Vd: '2 tiếng qua' → 120, '30 phút' → 30, " +
+          "'hôm nay' → số phút từ 00:00 hôm nay đến giờ hiện tại, 'từ 22h ngày 24/11' → số phút từ thời điểm đó đến giờ hiện tại. " +
+          `Khoảng dài bao nhiêu cũng cứ gọi (hệ thống tự giới hạn ${MAX_HISTORY_MESSAGES} tin gần nhất). Bỏ trống nếu người dùng nói theo số tin.`,
       },
       count: {
         type: "integer",

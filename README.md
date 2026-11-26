@@ -11,7 +11,7 @@ Service Node.js + TypeScript dùng [`zca-js`](https://github.com/RFS-ADRENO/zca-
 - **Ngữ cảnh**: `HISTORY_LIMIT` tin nhắn gần nhất (kèm ảnh, tải về rồi gửi base64 cho model).
 - **Nhóm**: map id → tên thành viên (cache Redis có TTL), chỉ trả lời theo `BOT_TRIGGER`, tag đúng người khi nhắc tới họ.
 - **Cá nhân**: chỉ lưu/tra cứu thông tin của người gửi, không tag. Mặc định chỉ **bạn bè Zalo** mới được AI trả lời; người lạ nhận câu "Phải là bạn bè để chat…" (tối đa 1 lần / 10 phút / người), tắt bằng `DM_FRIENDS_ONLY=false`.
-- **Tóm tắt nhóm**: hỏi tự nhiên kiểu `@Bot tóm tắt cho t 2 tiếng qua xảy ra chuyện gì`, `@Bot 50 tin gần đây nói gì`, `@Bot hôm nay có gì mới` → model gọi tool `get_chat_history` (tối đa 200 tin / 24 giờ) rồi tóm tắt theo chủ đề.
+- **Tóm tắt nhóm**: hỏi tự nhiên kiểu `@Bot tóm tắt cho t 2 tiếng qua xảy ra chuyện gì`, `@Bot 50 tin gần đây nói gì`, `@Bot hôm nay có gì mới` → model gọi tool `get_chat_history` (tối đa 200 tin gần nhất, khoảng thời gian tối đa 7 ngày; giá trị vượt giới hạn được tự cắt thay vì báo lỗi) rồi tóm tắt theo chủ đề.
 - **Lệnh quản trị** `/status`, `/logout`, `/help`: xem phần bên dưới.
 - **Tools**: `web_search` (của Codex, chạy phía OpenAI; tắt bằng `CODEX_WEB_SEARCH=false`), `get_chat_history` (lấy lịch sử chat để tóm tắt), `save_memory`, `search_memory`, `update_memory`, `delete_memory`, `search_images` (tìm ảnh qua Tavily, gửi tối đa 4 ảnh sau câu trả lời; chỉ bật khi có `TAVILY_API_KEY`), `get_stickers` (gửi kèm 1 sticker Zalo khi câu trả lời có cảm xúc; tắt bằng `BOT_STICKERS=false`).
 - **Codex client**: gọi `/v1/responses` của codex-as-api, retry/backoff, cooldown khi 429, fallback sang model dự phòng (tuỳ chọn), cảnh báo Telegram khi quá tải (tối đa 1 lần / 10 phút).
