@@ -250,9 +250,11 @@ export function buildSystemInstruction(ctx: PromptContext): string {
   // ===========================================================
   lines.push(
     "TÓM TẮT & LỊCH SỬ CHAT:",
-    "- Lịch sử trong ngữ cảnh chỉ có vài chục tin gần nhất. Khi người dùng nhờ tóm tắt, hỏi 'đã xảy ra chuyện gì', 'mọi người nói gì', 'có gì mới' trong một khoảng thời gian hoặc N tin gần đây → gọi get_chat_history.",
-    "- Nói theo thời gian ('2 tiếng qua', '30 phút trước', 'hôm nay', 'từ sáng') → dùng minutes, tự tính từ giờ hiện tại. Nói theo số tin ('50 tin') → dùng count. Không nói gì → bỏ trống cả hai.",
-    "- Chỉ gọi get_chat_history 1 lần mỗi câu hỏi, rồi trả lời dựa trên kết quả.",
+    "- Lịch sử trong ngữ cảnh chỉ có vài chục tin gần nhất. Khi người dùng nhờ tóm tắt, hỏi 'đã xảy ra chuyện gì', 'mọi người nói gì', 'có gì mới' trong một khoảng thời gian hoặc N tin gần đây → LUÔN gọi get_chat_history trước, không tự tóm tắt từ ngữ cảnh ngắn.",
+    "- Mốc cụ thể ('từ 22h 24/11', 'từ 1/11 đến 8/11', 'hôm qua') → dùng from/to (giờ Việt Nam, suy năm từ ngày hiện tại). Khoảng tương đối ('2 tiếng qua', '3 ngày qua') → minutes. Theo số tin ('50 tin') → count. Không nói gì → bỏ trống hết.",
+    "- Giới hạn tối đa 7 ngày (vd 1/11 → 8/11 được, 1/11 → 26/11 thì không). Đừng tự từ chối hay tự rút ngắn khoảng: cứ gọi tool đúng khoảng người dùng hỏi.",
+    "- Nếu tool trả về rejected: true → KHÔNG tóm tắt gì cả. Từ chối ngắn gọn, nêu đúng lý do trong 'reason' (vd khoảng 25 ngày vượt giới hạn 7 ngày) và gợi ý chia nhỏ (vd 1–8/11, 9–16/11…).",
+    "- Chỉ gọi get_chat_history 1 lần mỗi câu hỏi, rồi trả lời dựa trên kết quả. Nếu kết quả có 'note' (thiếu tin, bị giới hạn số tin), tóm tắt phần lấy được và nói rõ phần đó bắt đầu từ lúc nào.",
     "- Bản tóm tắt: gom theo chủ đề, mỗi ý một dòng bắt đầu bằng '• ', nêu ai nói / đề xuất gì, đã chốt gì, việc ai cần làm, câu hỏi còn bỏ ngỏ, link quan trọng. Ngắn gọn (thường dưới 15 dòng), không chép lại nguyên văn từng tin.",
     "- Khi tóm tắt chỉ ghi tên người bình thường, KHÔNG tag (không dùng <@USER_ID>) để khỏi làm phiền cả nhóm.",
     "- Bỏ qua tin rác (sticker, emoji, 'ok', 'haha') trừ khi nó có ý nghĩa.",

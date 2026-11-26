@@ -37,7 +37,7 @@ import type {
   ThreadRef,
 } from "../../src/types/index.js";
 import { extractUrls } from "../../src/zalo/normalize.js";
-import { HistoryStore, type GroupDirectory, type ZaloGateway } from "../../src/zalo/index.js";
+import { HistoryStore, type GroupDirectory, type HistoryRange, type ZaloGateway } from "../../src/zalo/index.js";
 import { scenarios, type Scenario, type ScenarioMessage } from "./scenarios.js";
 
 const IMAGES_DIR = join(fileURLToPath(new URL(".", import.meta.url)), "images");
@@ -196,6 +196,16 @@ class SimulatedGateway implements ZaloGateway {
 
   public async getRecentMessages(_thread: ThreadRef, limit: number, excludeMsgId: string): Promise<ChatMessage[]> {
     return this.messages.filter((m) => m.msgId !== excludeMsgId).slice(-limit);
+  }
+
+  public async getMessagesInRange(_thread: ThreadRef, from: number, to: number, excludeMsgId: string): Promise<HistoryRange> {
+    const all = this.messages.filter((m) => m.msgId !== excludeMsgId);
+    const oldestAvailable = all.reduce<number | null>((min, m) => (min === null || m.timestamp < min ? m.timestamp : min), null);
+    return {
+      messages: all.filter((m) => m.timestamp >= from && m.timestamp <= to),
+      complete: oldestAvailable !== null && oldestAvailable < from,
+      oldestAvailable,
+    };
   }
 
   public async getGroupDirectory(): Promise<GroupDirectory> {

@@ -1,5 +1,6 @@
 import {
   DEFAULT_HISTORY_MESSAGES,
+  MAX_HISTORY_DAYS,
   MAX_HISTORY_MESSAGES,
   formatMessageLine,
   type GetChatHistoryArgs,
@@ -17,6 +18,9 @@ const MAX_TRANSCRIPT_CHARS = 40_000;
 const MAX_LINE_CHARS = 600;
 /** Calls allowed per incoming message: one is enough to summarise, more would just burn tokens. */
 const MAX_CALLS = 2;
+const DAY_MS = 86_400_000;
+/** Vietnam has no DST, so times without an offset are read as UTC+07:00. */
+const VN_OFFSET_MS = 7 * 3_600_000;
 
 export interface HistoryToolContext {
   readonly gateway: ZaloGateway;
@@ -33,10 +37,16 @@ export interface HistoryTool {
   getChatHistory(args: GetChatHistoryArgs): Promise<JsonObject>;
 }
 
+/** A resolved request: a time range, or the last N messages. */
+type HistoryRequest =
+  | { readonly kind: "range"; readonly from: number; readonly to: number }
+  | { readonly kind: "count"; readonly count: number };
+
 /**
- * get_chat_history for one message: loads up to MAX_HISTORY_MESSAGES older messages of the thread
- * (Zalo cloud history for groups, the Redis buffer for direct chats) and returns them as transcript
- * lines, so the model can summarise "what happened in the last 2 hours".
+ * get_chat_history for one message: loads older messages of the thread (Zalo cloud history for
+ * groups, the Redis buffer for direct chats) for a time range of at most MAX_HISTORY_DAYS calendar
+ * days, or the last N messages, and returns them as transcript lines for the model to summarise.
+ * A range that is too long, reversed or in the future is refused with a reason the model must relay.
  */
 export function createHistoryTool(ctx: HistoryToolContext): HistoryTool {
   let calls = 0;
@@ -48,54 +58,146 @@ export function createHistoryTool(ctx: HistoryToolContext): HistoryTool {
         return { error: "Đã lấy lịch sử rồi, hãy trả lời dựa trên kết quả trước." };
       }
 
-      const { thread, msgId, timestamp } = ctx.message;
-      const limit = args.minutes !== undefined ? args.count ?? MAX_HISTORY_MESSAGES : args.count ?? DEFAULT_HISTORY_MESSAGES;
-      const since = args.minutes !== undefined ? timestamp - args.minutes * 60_000 : null;
+      const { thread, msgId, timestamp: now } = ctx.message;
+      const request = resolveRequest(args, now, ctx.timeZone);
+      if ("reason" in request) {
+        log.info({ thread, args, reason: request.reason }, "get_chat_history refused");
+        return {
+          rejected: true,
+          reason: request.reason,
+          instruction:
+            "KHÔNG tóm tắt. Từ chối ngắn gọn, nêu đúng lý do trên và gợi ý chia thành các khoảng tối đa " +
+            `${MAX_HISTORY_DAYS} ngày (vd 1–8/11, 9–16/11…).`,
+        };
+      }
 
-      let fetched: ChatMessage[];
+      let messages: readonly ChatMessage[];
+      let missingBefore: number | null = null;
       try {
-        // With a time window, load the maximum and filter by time; the cap still applies.
-        fetched = await ctx.gateway.getRecentMessages(thread, args.minutes !== undefined ? MAX_HISTORY_MESSAGES : limit, msgId);
+        if (request.kind === "range") {
+          const range = await ctx.gateway.getMessagesInRange(thread, request.from, request.to, msgId);
+          messages = range.messages;
+          // History does not reach back to `from`: tell the model where the available part starts.
+          if (!range.complete && range.oldestAvailable !== null) missingBefore = range.oldestAvailable;
+        } else {
+          messages = (await ctx.gateway.getRecentMessages(thread, request.count, msgId)).filter((m) => m.timestamp <= now);
+        }
       } catch (error: unknown) {
         log.warn({ err: toError(error), thread }, "get_chat_history failed");
         return { error: "Không tải được lịch sử chat lúc này. Báo người dùng thử lại sau." };
       }
 
-      const messages = fetched
-        .filter((m) => m.timestamp <= timestamp && (since === null || m.timestamp >= since))
-        .slice(-limit);
-      for (const m of messages) if (!ctx.names.has(m.senderId)) ctx.names.set(m.senderId, m.senderName);
-
-      const lines = messages.map((m) => {
+      // A range may hold more than MAX_HISTORY_MESSAGES: keep the newest ones.
+      const capped = messages.slice(-MAX_HISTORY_MESSAGES);
+      for (const m of capped) if (!ctx.names.has(m.senderId)) ctx.names.set(m.senderId, m.senderName);
+      const lines = capped.map((m) => {
         const line = formatMessageLine(m, (id) => ctx.names.get(id) ?? id, ctx.timeZone);
         const own = m.senderId === ctx.gateway.self.id ? " (tin của bot)" : "";
         return truncate(line, MAX_LINE_CHARS) + own;
       });
       const transcript = keepNewest(lines, MAX_TRANSCRIPT_CHARS);
       ctx.onUse();
+
+      const notes: string[] = [];
+      if (request.kind === "range" && missingBefore !== null) {
+        notes.push(
+          missingBefore > request.to
+            ? `Không có tin nào trong khoảng này: tin cũ nhất bot tải được là lúc ${formatTime(missingBefore, ctx.timeZone)} (bot chỉ thấy tin từ khi đăng nhập Zalo, và chỉ quét được khoảng 1000 tin gần nhất).`
+            : `Bot chỉ có tin từ ${formatTime(missingBefore, ctx.timeZone)}; phần trước đó trong khoảng được hỏi không có (bot chưa đăng nhập Zalo lúc đó).`,
+        );
+      }
+      if (transcript.length < messages.length) {
+        notes.push(`Khoảng này có ${messages.length} tin, chỉ lấy ${transcript.length} tin mới nhất.`);
+      }
+      if (transcript.length === 0 && notes.length === 0) notes.push("Không có tin nhắn nào trong khoảng này.");
+
+      const first = capped.at(-transcript.length);
+      const last = capped.at(-1);
       log.info(
-        { thread, minutes: args.minutes, count: args.count, fetched: fetched.length, returned: transcript.length },
+        { thread, request, total: messages.length, returned: transcript.length, missingBefore },
         "Chat history loaded",
       );
-
-      const first = messages.at(-transcript.length);
-      const last = messages.at(-1);
-      // The cap was hit while the oldest loaded message is still inside the window: older ones are missing.
-      const windowCut = since !== null && fetched.length >= MAX_HISTORY_MESSAGES && (fetched[0]?.timestamp ?? 0) >= since;
       return {
         messages: transcript.length,
-        ...(first && last
+        ...(request.kind === "range"
+          ? { requested: `${formatTime(request.from, ctx.timeZone)} → ${formatTime(request.to, ctx.timeZone)}` }
+          : {}),
+        ...(first && last && transcript.length > 0
           ? { from: formatTime(first.timestamp, ctx.timeZone), to: formatTime(last.timestamp, ctx.timeZone) }
           : {}),
-        ...(transcript.length === 0
-          ? { note: "Không có tin nhắn nào trong khoảng này (bot chỉ thấy tin từ lúc đăng nhập)." }
-          : windowCut || transcript.length < messages.length
-            ? { note: `Chỉ lấy được ${transcript.length} tin gần nhất trong khoảng được hỏi (giới hạn ${MAX_HISTORY_MESSAGES} tin).` }
-            : {}),
+        ...(notes.length > 0 ? { note: notes.join(" ") } : {}),
         transcript: transcript.join("\n"),
       };
     },
   };
+}
+
+/** Turns the tool arguments into a request, or a refusal reason. `now` is the asking message's time. */
+export function resolveRequest(args: GetChatHistoryArgs, now: number, timeZone: string): HistoryRequest | { reason: string } {
+  if (args.from !== undefined || args.to !== undefined) {
+    const from = args.from !== undefined ? parseTime(args.from, "start") : null;
+    const to = args.to !== undefined ? parseTime(args.to, "end") : now;
+    if (from === null || to === null) {
+      return { reason: `Không hiểu mốc thời gian "${args.from ?? ""}${args.to ? ` → ${args.to}` : ""}".` };
+    }
+    return checkRange(from, Math.min(to, now), now, timeZone);
+  }
+  if (args.minutes !== undefined) return checkRange(now - Math.round(args.minutes) * 60_000, now, now, timeZone);
+  return { kind: "count", count: args.count ?? DEFAULT_HISTORY_MESSAGES };
+}
+
+function checkRange(from: number, to: number, now: number, timeZone: string): HistoryRequest | { reason: string } {
+  if (from > now) return { reason: `Thời điểm bắt đầu ${formatTime(from, timeZone)} ở tương lai.` };
+  if (from > to) {
+    return { reason: `Mốc bắt đầu (${formatTime(from, timeZone)}) nằm sau mốc kết thúc (${formatTime(to, timeZone)}).` };
+  }
+  const days = calendarDays(from, to);
+  if (days > MAX_HISTORY_DAYS) {
+    return {
+      reason:
+        `Khoảng ${formatDate(from)} → ${formatDate(to)} dài ${days} ngày, vượt giới hạn tối đa ${MAX_HISTORY_DAYS} ngày ` +
+        "(quá nhiều tin để tóm tắt trong một lần).",
+    };
+  }
+  return { kind: "range", from, to };
+}
+
+/** Number of calendar days between two instants in Vietnam time (1/11 any hour → 8/11 = 7). */
+function calendarDays(from: number, to: number): number {
+  return Math.floor((to + VN_OFFSET_MS) / DAY_MS) - Math.floor((from + VN_OFFSET_MS) / DAY_MS);
+}
+
+/**
+ * Parses 'YYYY-MM-DD', 'YYYY-MM-DD HH:mm[:ss]' or the ISO 'T' form, with an optional 'Z' / ±HH:mm
+ * offset (none = Vietnam time). A date alone means 00:00 for a start and 23:59:59.999 for an end.
+ */
+export function parseTime(input: string, edge: "start" | "end"): number | null {
+  const match = /^(\d{4})-(\d{1,2})-(\d{1,2})(?:[T ](\d{1,2}):(\d{2})(?::(\d{2}))?)?\s*(Z|[+-]\d{2}:?\d{2})?$/i.exec(input.trim());
+  if (!match) return null;
+  const [, y, mo, d, h, mi, sec, zone] = match;
+  const year = Number(y);
+  const month = Number(mo);
+  const day = Number(d);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+
+  const dateOnly = h === undefined;
+  const hours = dateOnly ? (edge === "end" ? 23 : 0) : Number(h);
+  const minutes = dateOnly ? (edge === "end" ? 59 : 0) : Number(mi);
+  const seconds = dateOnly ? (edge === "end" ? 59 : 0) : Number(sec ?? 0);
+  if (hours > 23 || minutes > 59 || seconds > 59) return null;
+
+  let offsetMs = VN_OFFSET_MS;
+  if (zone && zone.toUpperCase() !== "Z") {
+    const sign = zone.startsWith("-") ? -1 : 1;
+    const digits = zone.slice(1).replace(":", "");
+    offsetMs = sign * (Number(digits.slice(0, 2)) * 60 + Number(digits.slice(2, 4))) * 60_000;
+  } else if (zone) {
+    offsetMs = 0;
+  }
+  const utc = Date.UTC(year, month - 1, day, hours, minutes, seconds, dateOnly && edge === "end" ? 999 : 0);
+  // Reject dates that rolled over (e.g. 31/11 → 1/12).
+  if (new Date(utc).getUTCDate() !== day) return null;
+  return utc - offsetMs;
 }
 
 /** Keeps the newest lines whose total length fits in `maxChars`. */
@@ -114,6 +216,12 @@ function keepNewest(lines: readonly string[], maxChars: number): string[] {
 
 function truncate(text: string, max: number): string {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
+}
+
+/** "26/11/2026" in Vietnam time. */
+function formatDate(epochMs: number): string {
+  const d = new Date(epochMs + VN_OFFSET_MS);
+  return `${d.getUTCDate()}/${d.getUTCMonth() + 1}/${d.getUTCFullYear()}`;
 }
 
 function formatTime(epochMs: number, timeZone: string): string {

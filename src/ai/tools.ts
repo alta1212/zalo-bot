@@ -14,9 +14,9 @@ export const TOOL_NAMES = {
 
 /** Max messages get_chat_history returns (Zalo cloud history: 4 pages × 50). */
 export const MAX_HISTORY_MESSAGES = 200;
-/** Longest time window get_chat_history accepts, in minutes (24h). */
-export const MAX_HISTORY_MINUTES = 24 * 60;
-/** Messages returned when the model gives neither `count` nor `minutes`. */
+/** Longest range get_chat_history accepts, in calendar days (1/11 → 8/11 is 7 days). Longer → refused. */
+export const MAX_HISTORY_DAYS = 7;
+/** Messages returned when the model gives neither `count` nor a time range. */
 export const DEFAULT_HISTORY_MESSAGES = 100;
 
 /** Max images sent for one message (across all search_images calls). */
@@ -56,9 +56,16 @@ export const getStickersArgsSchema = z.object({
 });
 export type GetStickersArgs = z.infer<typeof getStickersArgsSchema>;
 
+// Ranges are validated by the executor (not zod) so a too-long range comes back as a refusal with a
+// reason the model can explain, instead of an "invalid arguments" error it would just work around.
 export const getChatHistoryArgsSchema = z.object({
-  minutes: z.coerce.number().int().min(1).max(MAX_HISTORY_MINUTES).optional(),
-  count: z.coerce.number().int().min(1).max(MAX_HISTORY_MESSAGES).optional(),
+  from: z.string().trim().min(1).optional(),
+  to: z.string().trim().min(1).optional(),
+  minutes: z.coerce.number().positive().optional(),
+  count: z.coerce
+    .number()
+    .transform((v) => Math.min(Math.max(Math.round(v), 1), MAX_HISTORY_MESSAGES))
+    .optional(),
 });
 export type GetChatHistoryArgs = z.infer<typeof getChatHistoryArgsSchema>;
 
@@ -197,21 +204,32 @@ export const chatHistoryToolDeclaration: ToolDeclaration = {
   description:
     "Lấy lịch sử tin nhắn của cuộc trò chuyện hiện tại, xa hơn phần lịch sử ngắn đã có trong ngữ cảnh. " +
     "Gọi khi người dùng nhờ tóm tắt, hỏi đã xảy ra chuyện gì / mọi người nói gì trong một khoảng thời gian hoặc N tin gần đây, " +
-    "hoặc hỏi về một chuyện cũ không có trong ngữ cảnh. Trả về các dòng tin nhắn (cũ → mới) để bạn tự tóm tắt / trả lời.",
+    "hoặc hỏi về một chuyện cũ không có trong ngữ cảnh. Trả về các dòng tin nhắn (cũ → mới) để bạn tự tóm tắt / trả lời. " +
+    `Khoảng thời gian tối đa ${MAX_HISTORY_DAYS} ngày; dài hơn thì tool từ chối kèm lý do (cứ gọi, đừng tự đoán).`,
   parameters: {
     type: "object",
     properties: {
+      from: {
+        type: "string",
+        description:
+          "Mốc bắt đầu, giờ Việt Nam, dạng 'YYYY-MM-DD HH:mm' hoặc 'YYYY-MM-DD' (= 00:00). Dùng khi người dùng nói mốc cụ thể: " +
+          "'từ 22h 24/11' → '2026-11-24 22:00', 'từ 1/11 đến 8/11' → from '2026-11-01'. Suy năm từ ngày hiện tại.",
+      },
+      to: {
+        type: "string",
+        description:
+          "Mốc kết thúc, cùng định dạng. 'YYYY-MM-DD' = hết ngày đó (23:59). Bỏ trống = đến bây giờ. Vd 'từ 1/11 đến 8/11' → to '2026-11-08'.",
+      },
       minutes: {
         type: "integer",
         description:
-          `Lấy tin trong bao nhiêu phút gần đây (1-${MAX_HISTORY_MINUTES}). Vd: '2 tiếng qua' → 120, '30 phút' → 30, ` +
-          "'hôm nay' → số phút từ 00:00 hôm nay đến giờ hiện tại. Bỏ trống nếu người dùng nói theo số tin.",
+          "Thay cho from/to khi người dùng nói khoảng tương đối: '2 tiếng qua' → 120, '30 phút' → 30, '3 ngày qua' → 4320.",
       },
       count: {
         type: "integer",
         description:
           `Số tin nhắn gần nhất cần lấy (1-${MAX_HISTORY_MESSAGES}). Vd: '50 tin gần đây' → 50. ` +
-          `Nếu người dùng không nói thời gian lẫn số tin, bỏ trống cả hai (mặc định ${DEFAULT_HISTORY_MESSAGES} tin).`,
+          `Nếu người dùng không nói thời gian lẫn số tin, bỏ trống tất cả (mặc định ${DEFAULT_HISTORY_MESSAGES} tin).`,
       },
     },
     required: [],

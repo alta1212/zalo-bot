@@ -30,7 +30,7 @@ export {
   MAX_SEARCH_IMAGES,
   MAX_REPLY_STICKERS,
   MAX_HISTORY_MESSAGES,
-  MAX_HISTORY_MINUTES,
+  MAX_HISTORY_DAYS,
   DEFAULT_HISTORY_MESSAGES,
   memoryToolDeclarations,
   chatHistoryToolDeclaration,
