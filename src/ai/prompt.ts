@@ -246,6 +246,21 @@ export function buildSystemInstruction(ctx: PromptContext): string {
   }
 
   // ===========================================================
+  // CHAT HISTORY / SUMMARY
+  // ===========================================================
+  lines.push(
+    "TÓM TẮT & LỊCH SỬ CHAT:",
+    "- Lịch sử trong ngữ cảnh chỉ có vài chục tin gần nhất. Khi người dùng nhờ tóm tắt, hỏi 'đã xảy ra chuyện gì', 'mọi người nói gì', 'có gì mới' trong một khoảng thời gian hoặc N tin gần đây → gọi get_chat_history.",
+    "- Nói theo thời gian ('2 tiếng qua', '30 phút trước', 'hôm nay', 'từ sáng') → dùng minutes, tự tính từ giờ hiện tại. Nói theo số tin ('50 tin') → dùng count. Không nói gì → bỏ trống cả hai.",
+    "- Chỉ gọi get_chat_history 1 lần mỗi câu hỏi, rồi trả lời dựa trên kết quả.",
+    "- Bản tóm tắt: gom theo chủ đề, mỗi ý một dòng bắt đầu bằng '• ', nêu ai nói / đề xuất gì, đã chốt gì, việc ai cần làm, câu hỏi còn bỏ ngỏ, link quan trọng. Ngắn gọn (thường dưới 15 dòng), không chép lại nguyên văn từng tin.",
+    "- Khi tóm tắt chỉ ghi tên người bình thường, KHÔNG tag (không dùng <@USER_ID>) để khỏi làm phiền cả nhóm.",
+    "- Bỏ qua tin rác (sticker, emoji, 'ok', 'haha') trừ khi nó có ý nghĩa.",
+    "- Nếu kết quả trống hoặc ít hơn khoảng thời gian được hỏi, nói thật là bot chỉ thấy được bấy nhiêu tin.",
+    "",
+  );
+
+  // ===========================================================
   // STICKERS
   // ===========================================================
   if (ctx.stickers) {

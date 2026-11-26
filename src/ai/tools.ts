@@ -9,7 +9,15 @@ export const TOOL_NAMES = {
   deleteMemory: "delete_memory",
   searchImages: "search_images",
   getStickers: "get_stickers",
+  getChatHistory: "get_chat_history",
 } as const;
+
+/** Max messages get_chat_history returns (Zalo cloud history: 4 pages × 50). */
+export const MAX_HISTORY_MESSAGES = 200;
+/** Longest time window get_chat_history accepts, in minutes (24h). */
+export const MAX_HISTORY_MINUTES = 24 * 60;
+/** Messages returned when the model gives neither `count` nor `minutes`. */
+export const DEFAULT_HISTORY_MESSAGES = 100;
 
 /** Max images sent for one message (across all search_images calls). */
 export const MAX_SEARCH_IMAGES = 4;
@@ -48,6 +56,12 @@ export const getStickersArgsSchema = z.object({
 });
 export type GetStickersArgs = z.infer<typeof getStickersArgsSchema>;
 
+export const getChatHistoryArgsSchema = z.object({
+  minutes: z.coerce.number().int().min(1).max(MAX_HISTORY_MINUTES).optional(),
+  count: z.coerce.number().int().min(1).max(MAX_HISTORY_MESSAGES).optional(),
+});
+export type GetChatHistoryArgs = z.infer<typeof getChatHistoryArgsSchema>;
+
 /** Implemented by the handler layer, bound to the current thread + sender. */
 export interface ToolExecutor {
   saveMemory(args: SaveMemoryArgs): Promise<JsonObject>;
@@ -56,6 +70,7 @@ export interface ToolExecutor {
   deleteMemory(args: DeleteMemoryArgs): Promise<JsonObject>;
   searchImages(args: SearchImagesArgs): Promise<JsonObject>;
   getStickers(args: GetStickersArgs): Promise<JsonObject>;
+  getChatHistory(args: GetChatHistoryArgs): Promise<JsonObject>;
 }
 
 const recordIdParameter = {
@@ -177,6 +192,32 @@ export const stickerToolDeclaration: ToolDeclaration = {
   },
 };
 
+export const chatHistoryToolDeclaration: ToolDeclaration = {
+  name: TOOL_NAMES.getChatHistory,
+  description:
+    "Lấy lịch sử tin nhắn của cuộc trò chuyện hiện tại, xa hơn phần lịch sử ngắn đã có trong ngữ cảnh. " +
+    "Gọi khi người dùng nhờ tóm tắt, hỏi đã xảy ra chuyện gì / mọi người nói gì trong một khoảng thời gian hoặc N tin gần đây, " +
+    "hoặc hỏi về một chuyện cũ không có trong ngữ cảnh. Trả về các dòng tin nhắn (cũ → mới) để bạn tự tóm tắt / trả lời.",
+  parameters: {
+    type: "object",
+    properties: {
+      minutes: {
+        type: "integer",
+        description:
+          `Lấy tin trong bao nhiêu phút gần đây (1-${MAX_HISTORY_MINUTES}). Vd: '2 tiếng qua' → 120, '30 phút' → 30, ` +
+          "'hôm nay' → số phút từ 00:00 hôm nay đến giờ hiện tại. Bỏ trống nếu người dùng nói theo số tin.",
+      },
+      count: {
+        type: "integer",
+        description:
+          `Số tin nhắn gần nhất cần lấy (1-${MAX_HISTORY_MESSAGES}). Vd: '50 tin gần đây' → 50. ` +
+          `Nếu người dùng không nói thời gian lẫn số tin, bỏ trống cả hai (mặc định ${DEFAULT_HISTORY_MESSAGES} tin).`,
+      },
+    },
+    required: [],
+  },
+};
+
 export type ToolDispatchResult =
   | { readonly ok: true; readonly name: ToolName; readonly response: JsonObject }
   | { readonly ok: false; readonly name: string; readonly response: JsonObject };
@@ -217,6 +258,11 @@ export async function dispatchToolCall(
       const parsed = getStickersArgsSchema.safeParse(rawArgs);
       if (!parsed.success) return invalidArgs(name, parsed.error);
       return { ok: true, name, response: await executor.getStickers(parsed.data) };
+    }
+    case TOOL_NAMES.getChatHistory: {
+      const parsed = getChatHistoryArgsSchema.safeParse(rawArgs);
+      if (!parsed.success) return invalidArgs(name, parsed.error);
+      return { ok: true, name, response: await executor.getChatHistory(parsed.data) };
     }
     default:
       return { ok: false, name, response: { error: `Unknown tool: ${name}` } };

@@ -10,9 +10,28 @@ Service Node.js + TypeScript dùng [`zca-js`](https://github.com/RFS-ADRENO/zca-
 - **Giám sát kết nối**: listener bị đóng hẳn (hết lượt retry của thư viện) → báo Telegram và chạy lại luồng login.
 - **Ngữ cảnh**: `HISTORY_LIMIT` tin nhắn gần nhất (kèm ảnh, tải về rồi gửi base64 cho model).
 - **Nhóm**: map id → tên thành viên (cache Redis có TTL), chỉ trả lời theo `BOT_TRIGGER`, tag đúng người khi nhắc tới họ.
-- **Cá nhân**: chỉ lưu/tra cứu thông tin của người gửi, không tag.
-- **Tools**: `web_search` (của Codex, chạy phía OpenAI; tắt bằng `CODEX_WEB_SEARCH=false`), `save_memory`, `search_memory`, `update_memory`, `delete_memory`, `search_images` (tìm ảnh qua Tavily, gửi tối đa 4 ảnh sau câu trả lời; chỉ bật khi có `TAVILY_API_KEY`), `get_stickers` (gửi kèm 1 sticker Zalo khi câu trả lời có cảm xúc; tắt bằng `BOT_STICKERS=false`).
+- **Cá nhân**: chỉ lưu/tra cứu thông tin của người gửi, không tag. Mặc định chỉ **bạn bè Zalo** mới được AI trả lời; người lạ nhận câu "Phải là bạn bè để chat…" (tối đa 1 lần / 10 phút / người), tắt bằng `DM_FRIENDS_ONLY=false`.
+- **Tóm tắt nhóm**: hỏi tự nhiên kiểu `@Bot tóm tắt cho t 2 tiếng qua xảy ra chuyện gì`, `@Bot 50 tin gần đây nói gì`, `@Bot hôm nay có gì mới` → model gọi tool `get_chat_history` (tối đa 200 tin / 24 giờ) rồi tóm tắt theo chủ đề.
+- **Lệnh quản trị** `/status`, `/logout`, `/help`: xem phần bên dưới.
+- **Tools**: `web_search` (của Codex, chạy phía OpenAI; tắt bằng `CODEX_WEB_SEARCH=false`), `get_chat_history` (lấy lịch sử chat để tóm tắt), `save_memory`, `search_memory`, `update_memory`, `delete_memory`, `search_images` (tìm ảnh qua Tavily, gửi tối đa 4 ảnh sau câu trả lời; chỉ bật khi có `TAVILY_API_KEY`), `get_stickers` (gửi kèm 1 sticker Zalo khi câu trả lời có cảm xúc; tắt bằng `BOT_STICKERS=false`).
 - **Codex client**: gọi `/v1/responses` của codex-as-api, retry/backoff, cooldown khi 429, fallback sang model dự phòng (tuỳ chọn), cảnh báo Telegram khi quá tải (tối đa 1 lần / 10 phút).
+
+## Lệnh quản trị /status, /logout, /help
+
+Chỉ chủ bot dùng được. Gõ ở một trong hai nơi:
+
+- **Telegram**: nhắn cho tài khoản Telegram của bot (`TELEGRAM_SESSION`) từ số `TELEGRAM_TARGET_PHONE`. Nếu hai số là một thì gõ trong "Saved Messages".
+- **Zalo**: gõ từ chính tài khoản Zalo của bot, trong bất kỳ cuộc chat nào (tiện nhất là "Cloud của tôi").
+
+Kết quả luôn gửi qua Telegram, người khác trên Zalo không thấy.
+
+| Lệnh | Tác dụng |
+| --- | --- |
+| `/status` | Trạng thái kết nối Zalo (tài khoản, kết nối từ lúc nào, lần ngắt gần nhất), Redis ping, model AI, uptime, RAM, thống kê từ lúc chạy (tin nhận, lượt AI trả lời/lỗi, lượt tóm tắt, người lạ bị chặn) |
+| `/logout` | Đăng xuất Zalo (gọi API logout của Zalo), xoá `zalo:session` trong Redis, đóng listener. Bot tự chạy lại luồng đăng nhập và gửi **QR mới** qua Telegram (dùng để đổi tài khoản / đăng nhập lại) |
+| `/help` | Danh sách lệnh |
+
+Thống kê nằm trong RAM nên về 0 khi bot khởi động lại.
 
 ## Lệnh /qr và /qr-meme (không qua AI)
 
@@ -44,7 +63,8 @@ src/
   telegram/   gửi ảnh QR + thông báo (GramJS)
   ai/         Codex client (Responses API), error classes, tools, agent loop, prompt
   rag/        MemoryStore trên Upstash Redis
-  commands/   lệnh không qua AI (/qr)
+  commands/   lệnh không qua AI (/qr, /status, /logout)
+  admin/      thực thi lệnh quản trị + thống kê cho /status
   web/        đọc nội dung link (chặn SSRF)
   search/     tìm ảnh (Tavily) + tải ảnh kết quả (chặn SSRF, kiểm tra magic bytes)
   handlers/   điều phối xử lý tin nhắn (trigger, mention, tool executor)
@@ -104,6 +124,7 @@ Xem [`.env.example`](./.env.example). Thiếu/sai biến bắt buộc → app d�
 | `CODEX_WEB_SEARCH` | | `true` | Bật tool `web_search` có sẵn của Codex (thời tiết, tin tức, giá…) |
 | `BOT_TRIGGER` | | `mention` | `mention` \| `always` (chỉ áp dụng cho nhóm) |
 | `BOT_NAMES` | | tên Zalo | Các tên gọi bot, không phân biệt dấu |
+| `DM_FRIENDS_ONLY` | | `true` | Chat riêng: chỉ bạn bè Zalo của bot được AI trả lời (lệnh `/qr` không bị ảnh hưởng) |
 | `HISTORY_LIMIT` | | `20` | Số tin nhắn ngữ cảnh |
 | `GROUP_MEMBERS_CACHE_TTL_SEC` | | `600` | TTL cache thành viên nhóm |
 | `MAX_CONTEXT_IMAGES` | | `6` | Số ảnh tối đa gửi cho model |
@@ -159,6 +180,12 @@ rag:{group|user}:{threadId}:user:{userId}   SET   recordId có userId là subjec
 
 Tìm kiếm: lọc theo index userId (nếu có) + chấm điểm theo từ khoá trên nội dung và tên subject (không phân biệt dấu tiếng Việt). Đây là tìm kiếm từ khoá, chưa dùng embedding: phù hợp quy mô ghi nhớ của từng nhóm. Nếu cần tìm theo ngữ nghĩa, có thể thay `MemoryStore.search` bằng Upstash Vector mà không phải sửa handler.
 
+### Bạn bè (`src/zalo/friends.ts`)
+Danh sách bạn bè lấy bằng `getAllFriends`, cache trong RAM 10 phút. Người chưa có trong danh sách sẽ khiến bot tải lại danh sách (tối đa 1 lần/phút), nên ai vừa được chấp nhận kết bạn có thể chat gần như ngay. Nếu không tải được danh sách, bot **vẫn cho chat** (để API lỗi không chặn bạn bè thật) và cảnh báo Telegram.
+
+### Lịch sử chat / tóm tắt (`src/handlers/historyTool.ts`)
+Tool `get_chat_history(minutes?, count?)`: nhóm dùng `getCloudMessage` (tối đa 4 trang × 50 = 200 tin), chat riêng dùng buffer Redis (khoảng 2×`HISTORY_LIMIT` tin). Trả về transcript (cũ → mới, mỗi tin tối đa 600 ký tự, tổng tối đa 40k ký tự, giữ tin mới nhất) để model tự tóm tắt. Bot chỉ thấy tin từ lúc đăng nhập, nên khi hỏi khoảng xa hơn model sẽ nói rõ là chỉ thấy được bấy nhiêu.
+
 ### Tìm ảnh (`src/search`)
 Model gọi `search_images(query, count ≤ 4)` khi người dùng nhờ tìm/gửi ảnh. Bot gọi Tavily `/search` với `include_images`, tải song song các ảnh ứng viên (chặn SSRF qua mọi redirect, tối đa 5MB, chỉ nhận JPEG/PNG/WebP theo magic bytes), giữ tối đa 4 ảnh hợp lệ rồi gửi thành một tin ngay sau câu trả lời chữ. Mỗi lượt tìm tốn 1 credit Tavily; số lượt mỗi ngày bị giới hạn bởi `IMAGE_SEARCH_DAILY_LIMIT` (key Redis `imgsearch:count:YYYY-MM-DD`). Lỗi Tavily / hết lượt / gửi ảnh lỗi đều báo Telegram.
 
@@ -182,4 +209,4 @@ Session Zalo nằm trong Redis nên redeploy/restart không cần quét lại QR
 ## Lưu ý
 
 - `zca-js` là API không chính thức; dùng tài khoản Zalo phụ để tránh rủi ro bị khoá.
-- Muốn bắt buộc quét QR lại: xoá Redis key `zalo:session`.
+- Muốn bắt buộc quét QR lại: gõ `/logout` (hoặc xoá Redis key `zalo:session`).

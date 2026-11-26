@@ -9,6 +9,7 @@
  * - Link: URL trong `text` được tự nhận diện (giống tin link của Zalo).
  * - `history`: các tin có sẵn trước đó (bot không xử lý, chỉ làm ngữ cảnh).
  * - `turns`: lần lượt từng tin mới tới; bot chỉ trả lời tin thoả BOT_TRIGGER (tag / gọi tên).
+ * - `strangers`: id những người KHÔNG phải bạn bè Zalo của bot (chat riêng sẽ bị từ chối khi DM_FRIENDS_ONLY=true).
  */
 import type { Person, ThreadKind } from "../../src/types/index.js";
 
@@ -33,6 +34,7 @@ export interface Scenario {
   readonly members: readonly Person[];
   readonly history: readonly ScenarioMessage[];
   readonly turns: readonly ScenarioMessage[];
+  readonly strangers?: readonly string[];
 }
 
 const BOT: Person = { id: "900000000000000001", name: "Trợ Lý" };
@@ -41,7 +43,52 @@ const NAM: Person = { id: "100000000000000002", name: "Nam" };
 const HUNG: Person = { id: "100000000000000003", name: "Hùng" };
 const MAI: Person = { id: "100000000000000004", name: "Mai" };
 
+const LONG_HISTORY: readonly ScenarioMessage[] = [
+  { from: LAN.id, text: "Cuối tuần này team đi Đà Lạt hay Vũng Tàu đây?", minutesAgo: 170 },
+  { from: NAM.id, text: "Vũng Tàu đi, gần mà còn tắm biển", minutesAgo: 165 },
+  { from: HUNG.id, text: "Đà Lạt mát hơn, tháng này Vũng Tàu nắng chết", minutesAgo: 160 },
+  { from: MAI.id, text: "Mình ok cả hai, miễn đừng đi xe khách đêm", minutesAgo: 150 },
+  { from: LAN.id, text: "Vậy vote nhé, mai 12h chốt", minutesAgo: 140 },
+  { from: NAM.id, text: "Ai giữ quỹ chuyến này? Năm ngoái Hùng giữ bị lệch 200k đó 😂", minutesAgo: 100 },
+  { from: HUNG.id, text: "Oan, tại Mai mua thêm trà sữa không báo", minutesAgo: 98 },
+  { from: MAI.id, text: "haha", minutesAgo: 97 },
+  { from: LAN.id, text: "Thôi năm nay mình giữ quỹ, mỗi người góp 1tr5 trước thứ 5 nha", minutesAgo: 90 },
+  { from: NAM.id, text: "ok", minutesAgo: 89 },
+  { from: HUNG.id, text: "Mình đặt homestay được không? Có chỗ này view đồi đẹp https://example.com/homestay", minutesAgo: 60 },
+  { from: MAI.id, text: "Đẹp đó, mà nhớ hỏi có chỗ đậu ô tô không", minutesAgo: 55 },
+  { from: LAN.id, text: "Hùng hỏi giúp rồi báo lại trước tối nay nhé", minutesAgo: 50 },
+  { from: NAM.id, text: "Mình mượn được xe 7 chỗ của anh họ, khỏi đi xe khách", minutesAgo: 20 },
+  { from: MAI.id, text: "Tuyệt vời 👏", minutesAgo: 18 },
+];
+
 export const scenarios: readonly Scenario[] = [
+  {
+    name: "summary",
+    description: "Nhờ bot tóm tắt (function calling get_chat_history): theo thời gian và theo số tin",
+    threadKind: "group",
+    threadName: "Team Đi Chơi",
+    bot: BOT,
+    members: [BOT, LAN, NAM, HUNG, MAI],
+    history: LONG_HISTORY,
+    turns: [
+      { from: HUNG.id, text: "@Trợ Lý tóm tắt cho t 2 tiếng qua xảy ra chuyện gì", tags: [BOT.id] },
+      { from: MAI.id, text: "@Trợ Lý 5 tin gần nhất nói gì vậy", tags: [BOT.id] },
+    ],
+  },
+  {
+    name: "stranger",
+    description: "Chat riêng từ người không phải bạn bè: chỉ nhận lời nhắc kết bạn (một lần), không gọi AI",
+    threadKind: "user",
+    threadName: "Người lạ",
+    bot: BOT,
+    members: [BOT, MAI],
+    strangers: [MAI.id],
+    history: [],
+    turns: [
+      { from: MAI.id, text: "Chào bạn, cho mình hỏi chút" },
+      { from: MAI.id, text: "Alo alo" },
+    ],
+  },
   {
     name: "tone-direct",
     description: "Giọng chat riêng khi được nhờ sửa code và khi người dùng bổ sung yêu cầu",

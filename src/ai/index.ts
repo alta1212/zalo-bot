@@ -29,7 +29,11 @@ export {
   TOOL_NAMES,
   MAX_SEARCH_IMAGES,
   MAX_REPLY_STICKERS,
+  MAX_HISTORY_MESSAGES,
+  MAX_HISTORY_MINUTES,
+  DEFAULT_HISTORY_MESSAGES,
   memoryToolDeclarations,
+  chatHistoryToolDeclaration,
   imageSearchToolDeclaration,
   stickerToolDeclaration,
   dispatchToolCall,
@@ -42,6 +46,7 @@ export type {
   DeleteMemoryArgs,
   SearchImagesArgs,
   GetStickersArgs,
+  GetChatHistoryArgs,
   ToolName,
 } from "./tools.js";
 export { buildSystemInstruction, buildMessages, formatMessageLine, MENTION_TOKEN_REGEX, MENTION_ALL_TOKEN, MENTION_ALL_UID, isMentionAllToken } from "./prompt.js";

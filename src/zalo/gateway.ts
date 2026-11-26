@@ -13,6 +13,7 @@ import { childLogger } from "../logger/index.js";
 import { toError } from "../utils/index.js";
 import type { HistoryStore } from "./historyStore.js";
 import type { GroupDirectory, GroupMemberService } from "./members.js";
+import { FriendService } from "./friends.js";
 import { normalizeMessage } from "./normalize.js";
 import type { StickerService } from "./stickers.js";
 
@@ -20,8 +21,8 @@ const log = childLogger("zalo.gateway");
 
 const RAW_CACHE_SIZE = 500;
 const SENT_IDS_SIZE = 300;
-/** Safety cap on cloud-history pagination (50 messages per page). */
-const MAX_CLOUD_PAGES = 3;
+/** Safety cap on cloud-history pagination (50 messages per page); enough for a 200-message summary. */
+const MAX_CLOUD_PAGES = 4;
 
 /** The Zalo operations handlers need, independent of zca-js wire types. */
 export interface ZaloGateway {
@@ -31,6 +32,8 @@ export interface ZaloGateway {
   /** Last `limit` messages of the thread (oldest first), excluding `excludeMsgId`. */
   getRecentMessages(thread: ThreadRef, limit: number, excludeMsgId: string): Promise<ChatMessage[]>;
   getGroupDirectory(groupId: string): Promise<GroupDirectory>;
+  /** True if `userId` is a Zalo friend of the bot's account (cached friend list). */
+  isFriend(userId: string): Promise<boolean>;
   /** Shows "… đang soạn tin" to the other people in the thread (lasts a few seconds on Zalo). */
   sendTyping(thread: ThreadRef): Promise<void>;
   /** Sends a text message (optionally quoting `replyTo`) and records it in history. */
@@ -53,6 +56,7 @@ export interface ZaloGateway {
 export class ZcaGateway implements ZaloGateway {
   private readonly rawById = new Map<string, Message>();
   private readonly sentIds = new Set<string>();
+  private readonly friends: FriendService;
 
   public constructor(
     private readonly api: API,
@@ -60,7 +64,9 @@ export class ZcaGateway implements ZaloGateway {
     private readonly history: HistoryStore,
     private readonly members: GroupMemberService,
     private readonly stickers: StickerService,
-  ) {}
+  ) {
+    this.friends = new FriendService(api);
+  }
 
   public ingest(message: Message): ChatMessage {
     const normalized = normalizeMessage(message, this.self);
@@ -120,6 +126,10 @@ export class ZcaGateway implements ZaloGateway {
 
   public getGroupDirectory(groupId: string): Promise<GroupDirectory> {
     return this.members.getDirectory(this.api, groupId);
+  }
+
+  public isFriend(userId: string): Promise<boolean> {
+    return this.friends.isFriend(userId);
   }
 
   public async sendText(thread: ThreadRef, message: OutgoingMessage, replyTo?: ChatMessage): Promise<void> {

@@ -69,6 +69,8 @@ const envSchema = z.object({
   BOT_TRIGGER: z.enum(["mention", "always"]).default("mention"),
   /** Let the bot send a Zalo sticker with its reply when the answer carries an emotion. */
   BOT_STICKERS: z.stringbool().default(true),
+  /** Direct chats: only Zalo friends of the bot's account get AI replies; strangers are asked to add the bot. */
+  DM_FRIENDS_ONLY: z.stringbool().default(true),
   BOT_NAMES: z.string().default("").transform(csvList),
   HISTORY_LIMIT: z.coerce.number().int().min(1).max(100).default(20),
   GROUP_MEMBERS_CACHE_TTL_SEC: z.coerce.number().int().positive().default(600),
