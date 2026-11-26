@@ -73,6 +73,7 @@ export const scenarios: readonly Scenario[] = [
     turns: [
       { from: HUNG.id, text: "@Trợ Lý tóm tắt cho t 2 tiếng qua xảy ra chuyện gì", tags: [BOT.id] },
       { from: MAI.id, text: "@Trợ Lý 5 tin gần nhất nói gì vậy", tags: [BOT.id] },
+      { from: LAN.id, text: "@Trợ Lý tóm tắt từ 1/11 đến hôm nay", tags: [BOT.id] },
     ],
   },
   {

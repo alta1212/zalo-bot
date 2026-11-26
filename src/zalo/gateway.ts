@@ -23,6 +23,18 @@ const RAW_CACHE_SIZE = 500;
 const SENT_IDS_SIZE = 300;
 /** Safety cap on cloud-history pagination (50 messages per page); enough for a 200-message summary. */
 const MAX_CLOUD_PAGES = 4;
+/** Cap for date-range lookups, which may have to page back past newer messages (20 × 50 = 1000). */
+const MAX_RANGE_PAGES = 20;
+
+/** Result of `getMessagesInRange`. */
+export interface HistoryRange {
+  /** Messages inside the range, oldest first. */
+  readonly messages: readonly ChatMessage[];
+  /** True if history older than `from` was reached, i.e. nothing in the range is missing. */
+  readonly complete: boolean;
+  /** Timestamp of the oldest message the bot could load (null when none). */
+  readonly oldestAvailable: number | null;
+}
 
 /** The Zalo operations handlers need, independent of zca-js wire types. */
 export interface ZaloGateway {
@@ -31,6 +43,11 @@ export interface ZaloGateway {
   ingest(message: Message): ChatMessage;
   /** Last `limit` messages of the thread (oldest first), excluding `excludeMsgId`. */
   getRecentMessages(thread: ThreadRef, limit: number, excludeMsgId: string): Promise<ChatMessage[]>;
+  /**
+   * Messages with `from <= timestamp <= to` (oldest first), excluding `excludeMsgId`. Groups page
+   * back through Zalo cloud history (bounded); direct chats only have the Redis buffer.
+   */
+  getMessagesInRange(thread: ThreadRef, from: number, to: number, excludeMsgId: string): Promise<HistoryRange>;
   getGroupDirectory(groupId: string): Promise<GroupDirectory>;
   /** True if `userId` is a Zalo friend of the bot's account (cached friend list). */
   isFriend(userId: string): Promise<boolean>;
@@ -95,16 +112,55 @@ export class ZcaGateway implements ZaloGateway {
     return buffered.filter((m) => m.msgId !== excludeMsgId).slice(-limit);
   }
 
+  public async getMessagesInRange(
+    thread: ThreadRef,
+    from: number,
+    to: number,
+    excludeMsgId: string,
+  ): Promise<HistoryRange> {
+    let all: ChatMessage[] | null = null;
+    if (thread.kind === "group") {
+      try {
+        all = (await this.fetchGroupCloudMessages(thread.id, Number.MAX_SAFE_INTEGER, MAX_RANGE_PAGES, from)).map((raw) =>
+          normalizeMessage(raw, this.self),
+        );
+        if (all.length === 0) all = null;
+      } catch (error: unknown) {
+        log.warn({ err: toError(error), groupId: thread.id }, "getCloudMessage failed, using local buffer");
+      }
+    }
+    all ??= await this.history.recent(thread, Number.MAX_SAFE_INTEGER);
+
+    const sorted = all.filter((m) => m.msgId !== excludeMsgId).sort((a, b) => a.timestamp - b.timestamp);
+    const oldestAvailable = sorted[0]?.timestamp ?? null;
+    return {
+      messages: sorted.filter((m) => m.timestamp >= from && m.timestamp <= to),
+      complete: oldestAvailable !== null && oldestAvailable < from,
+      oldestAvailable,
+    };
+  }
+
   /**
    * Loads at least `count` group messages (newest first pages) from Zalo's cloud message service.
    * Each page holds up to 50 messages; older pages are requested with the previous `lastMsgId`/`isOld`.
    * Stops early when the server has nothing more (`hasMore = 0`, filtered/empty page, or error -69).
    */
-  private async fetchGroupCloudMessages(groupId: string, count: number): Promise<GroupMessage[]> {
+  private async fetchGroupCloudMessages(
+    groupId: string,
+    count: number,
+    maxPages: number = MAX_CLOUD_PAGES,
+    stopBefore?: number,
+  ): Promise<GroupMessage[]> {
     let page = await this.api.getCloudMessage(groupId);
     const collected: GroupMessage[] = [...page.groupMsgs];
+    const reachedStop = (): boolean =>
+      stopBefore !== undefined && collected.some((m) => Number(m.data.ts) < stopBefore);
 
-    for (let i = 1; i < MAX_CLOUD_PAGES && collected.length < count && page.hasMore === 1 && page.lastMsgId; i++) {
+    for (
+      let i = 1;
+      i < maxPages && collected.length < count && !reachedStop() && page.hasMore === 1 && page.lastMsgId;
+      i++
+    ) {
       let next: GetCloudMessageResponse;
       try {
         next = await this.api.getCloudMessage(groupId, page.lastMsgId, { isOld: page.isOld });
