@@ -1,4 +1,5 @@
 import type { ChatMessage, OutgoingImage } from "../types/index.js";
+import { stripMentions } from "./text.js";
 
 const MAX_AMOUNT = 1_000_000_000;
 const FETCH_TIMEOUT_MS = 15_000;
@@ -13,17 +14,6 @@ export type QrCommand =
   | { readonly kind: "invalid"; readonly variant: QrVariant; readonly input: string };
 
 export const QR_USAGE = "Cú pháp: /qr <số tiền> hoặc /qr-meme <số tiền>. Ví dụ: /qr 10000, /qr 50k, /qr-meme 1.5tr";
-
-/** Removes mention spans (e.g. "@Bot ") so the command can be found at the start of the text. */
-function stripMentions(message: ChatMessage): string {
-  let text = message.text;
-  for (const mention of [...message.mentions].sort((a, b) => b.pos - a.pos)) {
-    if (mention.pos >= 0 && mention.pos + mention.len <= text.length) {
-      text = text.slice(0, mention.pos) + text.slice(mention.pos + mention.len);
-    }
-  }
-  return text.trim();
-}
 
 /**
  * Parses amounts like "10000", "10.000", "10,000", "50k", "1.5tr", "2m". Returns null when invalid.

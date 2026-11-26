@@ -2,6 +2,7 @@ import { TelegramClient, Api } from "telegram";
 import { StringSession } from "telegram/sessions/index.js";
 import { CustomFile } from "telegram/client/uploads.js";
 import { LogLevel } from "telegram/extensions/Logger.js";
+import { NewMessage, type NewMessageEvent } from "telegram/events/index.js";
 import bigInt from "big-integer";
 import type { AppConfig } from "../config/index.js";
 import { childLogger } from "../logger/index.js";
@@ -24,6 +25,9 @@ export interface Notifier {
 }
 
 type TelegramTarget = Api.TypeInputPeer;
+
+/** Receives the text of a message the admin sent to the bot's Telegram account. */
+export type TelegramCommandHandler = (text: string) => Promise<void>;
 
 export class TelegramNotifier implements Notifier {
   private readonly client: TelegramClient;
@@ -68,6 +72,32 @@ export class TelegramNotifier implements Notifier {
       return false;
     }
     return this.sendText(text);
+  }
+
+  /**
+   * Listens for messages from the admin (TELEGRAM_TARGET_PHONE) in their private chat with this
+   * Telegram account and passes texts starting with "/" to `handler`. Works when the target is
+   * another account and when it is this same account (commands typed in "Saved Messages").
+   */
+  public async listenForCommands(handler: TelegramCommandHandler): Promise<void> {
+    const peer = await this.resolveTarget();
+    const adminId = peer instanceof Api.InputPeerUser ? peer.userId.toString() : (await this.client.getMe()).id.toString();
+
+    this.client.addEventHandler(async (event: NewMessageEvent) => {
+      const message = event.message;
+      const text = message.message.trim();
+      if (!text.startsWith("/")) return;
+      const chatUserId = message.peerId instanceof Api.PeerUser ? message.peerId.userId.toString() : null;
+      if (chatUserId !== adminId || message.senderId?.toString() !== adminId) return;
+      try {
+        await handler(text);
+      } catch (error: unknown) {
+        log.error({ err: toError(error), text }, "Telegram command handler failed");
+      }
+    }, new NewMessage({}));
+    // Updates only start flowing after a request on this connection.
+    await this.client.getMe();
+    log.info("Listening for admin commands on Telegram");
   }
 
   public async disconnect(): Promise<void> {

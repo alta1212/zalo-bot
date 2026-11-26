@@ -1,5 +1,11 @@
 export { ZaloConnection } from "./connection.js";
-export type { IncomingMessageHandler, ZaloConnectionDeps } from "./connection.js";
+export type {
+  IncomingMessageHandler,
+  ZaloConnectionDeps,
+  ZaloConnectionState,
+  ZaloLogoutResult,
+  ZaloStatus,
+} from "./connection.js";
 export type { ZaloGateway } from "./gateway.js";
 export { SessionStore } from "./session.js";
 export { HistoryStore } from "./historyStore.js";

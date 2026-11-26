@@ -2,21 +2,32 @@ import {
   AllModelsExhaustedError,
   buildMessages,
   buildSystemInstruction,
+  chatHistoryToolDeclaration,
   imageSearchToolDeclaration,
   memoryToolDeclarations,
   runConversation,
   stickerToolDeclaration,
   type AiClient,
 } from "../ai/index.js";
+import type { AdminController, BotStats } from "../admin/index.js";
 import type { AppConfig } from "../config/index.js";
-import { fetchQrImage, formatVnd, parseQrCommand, QR_USAGE, type QrCommand } from "../commands/index.js";
+import {
+  fetchQrImage,
+  formatVnd,
+  parseAdminCommand,
+  parseQrCommand,
+  QR_USAGE,
+  stripMentions,
+  type QrCommand,
+} from "../commands/index.js";
 import type { MemoryStore } from "../rag/index.js";
 import type { ImageSearch } from "../search/index.js";
 import type { Notifier } from "../telegram/index.js";
 import type { ChatMessage, Person } from "../types/index.js";
 import type { HistoryStore, IncomingMessageHandler, ZaloGateway } from "../zalo/index.js";
 import { childLogger } from "../logger/index.js";
-import { KeyedSerialQueue, toError } from "../utils/index.js";
+import { KeyedSerialQueue, Throttle, toError } from "../utils/index.js";
+import { createHistoryTool } from "./historyTool.js";
 import { renderReply } from "./mentions.js";
 import { createImageTool } from "./imageTools.js";
 import { createStickerTool } from "./stickerTools.js";
@@ -34,6 +45,10 @@ const TYPING_ALERT_INTERVAL_MS = 10 * 60_000;
 const OVERLOAD_REPLY = "Bot đang quá tải, thử lại sau ít phút nhé 🙏";
 const ERROR_REPLY = "Xin lỗi, mình gặp lỗi khi xử lý tin nhắn này. Bạn thử lại sau nhé.";
 const EMPTY_REPLY = "Mình chưa có câu trả lời phù hợp, bạn nói rõ hơn được không?";
+const NOT_FRIEND_REPLY = "Phải là bạn bè để chat nha 🙏 Kết bạn Zalo với mình rồi nhắn lại nhé!";
+/** A stranger gets the "add me as a friend" reply at most once per this interval (no spam loop). */
+const NOT_FRIEND_REPLY_INTERVAL_MS = 10 * 60_000;
+const FRIEND_CHECK_ALERT_INTERVAL_MS = 30 * 60_000;
 
 export interface MessageHandlerDeps {
   readonly config: Pick<
@@ -46,6 +61,7 @@ export interface MessageHandlerDeps {
     | "QR_MEME_API_URL"
     | "CODEX_WEB_SEARCH"
     | "BOT_STICKERS"
+    | "DM_FRIENDS_ONLY"
   >;
   readonly ai: AiClient;
   readonly memory: MemoryStore;
@@ -53,6 +69,9 @@ export interface MessageHandlerDeps {
   readonly notifier: Notifier;
   /** `null` disables the search_images tool. */
   readonly imageSearch: ImageSearch | null;
+  readonly stats: BotStats;
+  /** Runs /status, /logout, /help typed by the account owner (replies go to Telegram). */
+  readonly admin: AdminController;
 }
 
 interface ThreadContext {
@@ -65,6 +84,7 @@ interface ThreadContext {
 /** Creates the handler invoked for every incoming Zalo message (group + direct). */
 export function createMessageHandler(deps: MessageHandlerDeps): IncomingMessageHandler {
   const queue = new KeyedSerialQueue();
+  const notFriendReplies = new Throttle(NOT_FRIEND_REPLY_INTERVAL_MS);
 
   const record = async (message: ChatMessage): Promise<void> => {
     try {
@@ -82,6 +102,12 @@ export function createMessageHandler(deps: MessageHandlerDeps): IncomingMessageH
     if (message.isSelf || message.senderId === gateway.self.id) {
       if (gateway.wasSentByBot(message.msgId)) return;
       await record(message);
+      // /status, /logout, /help work from any chat; the answer goes to Telegram only.
+      const adminCommand = parseAdminCommand(stripMentions(message));
+      if (adminCommand) {
+        await deps.admin.run(adminCommand, "zalo");
+        return;
+      }
       // The owner can use /qr in direct chats only; owner messages never go to the AI.
       if (message.thread.kind === "user") {
         const command = parseQrCommand(message);
@@ -91,6 +117,7 @@ export function createMessageHandler(deps: MessageHandlerDeps): IncomingMessageH
     }
 
     await record(message);
+    deps.stats.increment("messagesReceived");
 
     const triggered = shouldRespond(message, {
       mode: deps.config.BOT_TRIGGER,
@@ -105,8 +132,44 @@ export function createMessageHandler(deps: MessageHandlerDeps): IncomingMessageH
       return;
     }
 
+    if (message.thread.kind === "user" && deps.config.DM_FRIENDS_ONLY) {
+      const allowed = await isFriendOrUnknown(deps, gateway, message.senderId);
+      if (!allowed) {
+        deps.stats.increment("strangersBlocked");
+        log.info({ senderId: message.senderId, msgId: message.msgId }, "Direct message from a non-friend, not sent to AI");
+        if (notFriendReplies.tryAcquire(message.senderId)) {
+          await queue.run(threadKey, () =>
+            safeSend(() => gateway.sendText(message.thread, { text: NOT_FRIEND_REPLY, mentions: [] }), {
+              thread: message.thread,
+              msgId: message.msgId,
+            }),
+          );
+        }
+        return;
+      }
+    }
+
     await queue.run(threadKey, () => processMessage(deps, gateway, message));
   };
+}
+
+/**
+ * Friend check for direct chats. If Zalo's friend list cannot be loaded the message is let through
+ * (a broken API must not lock real friends out) and the failure is reported on Telegram.
+ */
+async function isFriendOrUnknown(deps: MessageHandlerDeps, gateway: ZaloGateway, userId: string): Promise<boolean> {
+  try {
+    return await gateway.isFriend(userId);
+  } catch (error: unknown) {
+    const err = toError(error);
+    log.error({ err, userId }, "Friend check failed, allowing the message");
+    await deps.notifier.sendThrottled(
+      "zalo-friend-check",
+      `⚠️ Không tải được danh sách bạn bè Zalo (${err.message}). Tạm thời cho mọi người chat riêng với AI.`,
+      FRIEND_CHECK_ALERT_INTERVAL_MS,
+    );
+    return true;
+  }
 }
 
 /**
@@ -213,6 +276,13 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
 
     const imageTool = createImageTool({ thread: message.thread, imageSearch: deps.imageSearch, notifier: deps.notifier });
     const stickerTool = createStickerTool({ thread: message.thread, gateway });
+    const historyTool = createHistoryTool({
+      gateway,
+      message,
+      names: context.names,
+      timeZone: TIME_ZONE,
+      onUse: () => deps.stats.increment("summaries"),
+    });
     const executor = {
       ...createToolExecutor({
         thread: message.thread,
@@ -223,9 +293,11 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
       }),
       searchImages: imageTool.searchImages,
       getStickers: stickerTool.getStickers,
+      getChatHistory: historyTool.getChatHistory,
     };
     const tools = [
       ...memoryToolDeclarations,
+      chatHistoryToolDeclaration,
       ...(deps.imageSearch ? [imageSearchToolDeclaration] : []),
       ...(deps.config.BOT_STICKERS ? [stickerToolDeclaration] : []),
     ];
@@ -237,6 +309,7 @@ async function processMessage(deps: MessageHandlerDeps, gateway: ZaloGateway, me
         tools,
         webSearch: deps.config.CODEX_WEB_SEARCH,
       }));
+    deps.stats.recordReply(result.model);
     const reply = renderReply(result.text.length > 0 ? result.text : EMPTY_REPLY, message.thread.kind, context.names);
     await timed("sendMs", () =>
       gateway.sendText(message.thread, reply, message.thread.kind === "group" ? message : undefined),
@@ -353,6 +426,7 @@ async function handleFailure(
 ): Promise<void> {
   const err = toError(error);
   const overloaded = error instanceof AllModelsExhaustedError;
+  deps.stats.recordFailure(err.message);
   log.error({ err, thread: message.thread, msgId: message.msgId, overloaded }, "Failed to handle message");
 
   if (overloaded) {

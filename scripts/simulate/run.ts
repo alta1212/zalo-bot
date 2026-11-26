@@ -17,6 +17,7 @@ import { extname, join, basename } from "node:path";
 import { fileURLToPath } from "node:url";
 import { stdout } from "node:process";
 import type { AddressInfo } from "node:net";
+import { AdminController, BotStats } from "../../src/admin/index.js";
 import { CodexClient, type AiClient, type AiRequest, type AiResponse, type InputItem } from "../../src/ai/index.js";
 import { EmbeddedCodex } from "../../src/codex/embedded.js";
 import { loadConfig, ConfigError } from "../../src/config/index.js";
@@ -186,6 +187,7 @@ class SimulatedGateway implements ZaloGateway {
   public constructor(
     public readonly self: Person,
     private readonly directory: GroupDirectory,
+    private readonly strangers: ReadonlySet<string> = new Set(),
   ) {}
 
   public ingest(): ChatMessage {
@@ -198,6 +200,11 @@ class SimulatedGateway implements ZaloGateway {
 
   public async getGroupDirectory(): Promise<GroupDirectory> {
     return this.directory;
+  }
+
+  /** Members listed in `strangers` of the scenario are not friends; everyone else is. */
+  public async isFriend(userId: string): Promise<boolean> {
+    return !this.strangers.has(userId);
   }
 
   public async sendTyping(): Promise<void> {
@@ -422,11 +429,11 @@ async function runScenario(
 ): Promise<void> {
   const runId = `sim-${Date.now()}`;
   const thread: ThreadRef = { kind: scenario.threadKind, id: runId };
-  const gateway = new SimulatedGateway(scenario.bot, {
-    groupId: runId,
-    name: scenario.threadName,
-    members: scenario.members,
-  });
+  const gateway = new SimulatedGateway(
+    scenario.bot,
+    { groupId: runId, name: scenario.threadName, members: scenario.members },
+    new Set(scenario.strangers ?? []),
+  );
 
   out();
   out(c.bold(`════ Kịch bản "${scenario.name}" (${scenario.threadKind === "group" ? "nhóm" : "chat riêng"}: ${scenario.threadName}) ════`));
@@ -445,6 +452,25 @@ async function runScenario(
     printUserMessage(message, c.dim("   "));
   }
 
+  const stats = new BotStats();
+  const admin = new AdminController({
+    zalo: {
+      status: () => ({
+        state: "connected",
+        self: scenario.bot,
+        loginMethod: "session",
+        connectedSince: Date.now(),
+        logins: 1,
+        lastClose: null,
+      }),
+      logout: async () => ({ wasConnected: true, remoteError: null }),
+    },
+    redis: deps.redis,
+    notifier: printingNotifier,
+    stats,
+    models: { primary: config.CODEX_PRIMARY_MODEL, fallback: config.CODEX_FALLBACK_MODEL },
+    dmFriendsOnly: config.DM_FRIENDS_ONLY,
+  });
   const handler = createMessageHandler({
     config,
     ai: deps.ai,
@@ -452,6 +478,8 @@ async function runScenario(
     history: deps.history,
     notifier: printingNotifier,
     imageSearch: deps.imageSearch,
+    stats,
+    admin,
   });
 
   try {

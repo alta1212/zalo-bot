@@ -1,4 +1,6 @@
+import { AdminController, BotStats } from "./admin/index.js";
 import { CodexClient } from "./ai/index.js";
+import { parseAdminCommand } from "./commands/index.js";
 import { EmbeddedCodex } from "./codex/embedded.js";
 import { ConfigError, loadConfig, type AppConfig } from "./config/index.js";
 import { createMessageHandler } from "./handlers/index.js";
@@ -8,7 +10,14 @@ import { createRedisClient } from "./redis/index.js";
 import { TavilyImageSearch } from "./search/index.js";
 import { TelegramNotifier } from "./telegram/index.js";
 import { toError } from "./utils/index.js";
-import { GroupMemberService, HistoryStore, SessionStore, StickerService, ZaloConnection } from "./zalo/index.js";
+import {
+  GroupMemberService,
+  HistoryStore,
+  SessionStore,
+  StickerService,
+  ZaloConnection,
+  type IncomingMessageHandler,
+} from "./zalo/index.js";
 
 function loadConfigOrExit(): AppConfig {
   try {
@@ -61,6 +70,9 @@ async function main(): Promise<void> {
     : null;
   logger.info({ enabled: imageSearch !== null, dailyLimit: config.IMAGE_SEARCH_DAILY_LIMIT }, "Image search");
 
+  const stats = new BotStats();
+  // The handler needs the admin controller, which needs the connection: bind the handler late.
+  let handleMessage: IncomingMessageHandler | null = null;
   const connection = new ZaloConnection({
     sessionStore,
     history,
@@ -70,8 +82,27 @@ async function main(): Promise<void> {
     qrMaxAttempts: config.ZALO_QR_MAX_ATTEMPTS,
     qrPauseMs: config.ZALO_QR_PAUSE_MS,
     logRawMessages: config.ZALO_LOG_RAW,
-    onMessage: createMessageHandler({ config, ai, memory, history, notifier, imageSearch }),
+    onMessage: (message, gateway) => (handleMessage ? handleMessage(message, gateway) : Promise.resolve()),
   });
+  const admin = new AdminController({
+    zalo: connection,
+    redis,
+    notifier,
+    stats,
+    models: { primary: config.CODEX_PRIMARY_MODEL, fallback: config.CODEX_FALLBACK_MODEL },
+    dmFriendsOnly: config.DM_FRIENDS_ONLY,
+  });
+  handleMessage = createMessageHandler({ config, ai, memory, history, notifier, imageSearch, stats, admin });
+
+  try {
+    await notifier.listenForCommands(async (text) => {
+      const command = parseAdminCommand(text);
+      if (command) await admin.run(command, "telegram");
+    });
+  } catch (error: unknown) {
+    // Not fatal: the same commands still work from the bot's own Zalo account.
+    logger.error({ err: toError(error) }, "Failed to start Telegram command listener");
+  }
 
   let shuttingDown = false;
   const shutdown = (signal: NodeJS.Signals): void => {
@@ -98,7 +129,12 @@ async function main(): Promise<void> {
   });
 
   logger.info(
-    { trigger: config.BOT_TRIGGER, historyLimit: config.HISTORY_LIMIT, stickers: config.BOT_STICKERS },
+    {
+      trigger: config.BOT_TRIGGER,
+      historyLimit: config.HISTORY_LIMIT,
+      stickers: config.BOT_STICKERS,
+      dmFriendsOnly: config.DM_FRIENDS_ONLY,
+    },
     "Zalo bot starting",
   );
   await connection.run();
