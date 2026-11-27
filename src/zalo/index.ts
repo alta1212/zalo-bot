@@ -1,5 +1,8 @@
 export { ZaloConnection } from "./connection.js";
+export { ZaloNotConnectedError } from "./connection.js";
+export type { FriendRequest } from "./friendRequests.js";
 export type {
+  FriendRequestHandler,
   IncomingMessageHandler,
   ZaloConnectionDeps,
   ZaloConnectionState,

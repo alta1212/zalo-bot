@@ -1,8 +1,9 @@
-import { CloseReason, ThreadType, type API, type Message } from "zca-js";
+import { CloseReason, FriendEventType, ThreadType, type API, type FriendEvent, type Message } from "zca-js";
 import type { Notifier } from "../telegram/index.js";
 import type { ChatMessage, Person, ThreadRef } from "../types/index.js";
 import { childLogger } from "../logger/index.js";
 import { sleep, toError } from "../utils/index.js";
+import { FriendRequestService, type FriendRequest } from "./friendRequests.js";
 import { loginToZalo, QrLoginPausedError, type LoginResult } from "./auth.js";
 import { ZcaGateway, type ZaloGateway } from "./gateway.js";
 import type { HistoryStore } from "./historyStore.js";
@@ -27,6 +28,7 @@ export interface ZaloConnectionDeps {
   readonly qrPauseMs: number;
   readonly logRawMessages: boolean;
   readonly onMessage: IncomingMessageHandler;
+  readonly onFriendRequest: FriendRequestHandler;
 }
 
 interface CloseInfo {
@@ -50,6 +52,17 @@ export interface ZaloStatus {
   readonly lastClose: (CloseInfo & { readonly at: number }) | null;
 }
 
+/** Receives a new incoming friend request (to forward it to Telegram). */
+export type FriendRequestHandler = (request: FriendRequest) => Promise<void>;
+
+/** Thrown by friend-request operations while the bot is not logged in to Zalo. */
+export class ZaloNotConnectedError extends Error {
+  public constructor() {
+    super("Bot chưa đăng nhập Zalo");
+    this.name = "ZaloNotConnectedError";
+  }
+}
+
 export interface ZaloLogoutResult {
   /** True if a live Zalo session was closed (false: the bot was not logged in). */
   readonly wasConnected: boolean;
@@ -64,6 +77,8 @@ export interface ZaloLogoutResult {
 export class ZaloConnection {
   private stopped = false;
   private currentApi: API | null = null;
+  private currentGateway: ZcaGateway | null = null;
+  private friendRequests: FriendRequestService | null = null;
   private state: ZaloConnectionState = "logging-in";
   private self: Person | null = null;
   private loginMethod: LoginResult["method"] | null = null;
@@ -93,8 +108,13 @@ export class ZaloConnection {
 
         const gateway = new ZcaGateway(api, self, this.deps.history, this.deps.members, this.deps.stickers);
         this.currentApi = api;
-        const closed = await this.listen(api, gateway);
+        this.currentGateway = gateway;
+        const requests = new FriendRequestService(api);
+        this.friendRequests = requests;
+        const closed = await this.listen(api, gateway, requests);
         this.currentApi = null;
+        this.currentGateway = null;
+        this.friendRequests = null;
         this.connectedSince = null;
         this.lastClose = { ...closed, at: Date.now() };
         if (this.stopped) break;
@@ -187,7 +207,60 @@ export class ZaloConnection {
     return { wasConnected: true, remoteError };
   }
 
-  private listen(api: API, gateway: ZaloGateway): Promise<CloseInfo> {
+  /** Pending received friend requests, newest first. */
+  public listFriendRequests(): Promise<FriendRequest[]> {
+    return this.requireFriendRequests().list();
+  }
+
+  public async acceptFriendRequest(userId: string): Promise<void> {
+    await this.requireFriendRequests().accept(userId);
+    this.currentGateway?.invalidateFriends();
+  }
+
+  public async rejectFriendRequest(userId: string): Promise<void> {
+    await this.requireFriendRequests().reject(userId);
+  }
+
+  private requireFriendRequests(): FriendRequestService {
+    if (!this.friendRequests) throw new ZaloNotConnectedError();
+    return this.friendRequests;
+  }
+
+  private handleFriendEvent(event: FriendEvent, gateway: ZcaGateway, requests: FriendRequestService): void {
+    switch (event.type) {
+      case FriendEventType.ADD:
+      case FriendEventType.REMOVE:
+        gateway.invalidateFriends();
+        return;
+      case FriendEventType.REQUEST: {
+        const { fromUid, toUid, message } = event.data;
+        if (event.isSelf || fromUid === gateway.self.id || toUid !== gateway.self.id) return;
+        void this.reportFriendRequest(fromUid, message, requests);
+        return;
+      }
+      default:
+        return;
+    }
+  }
+
+  /** Looks the sender up in the pending list (for name/time) and hands it to `onFriendRequest`. */
+  private async reportFriendRequest(userId: string, message: string, requests: FriendRequestService): Promise<void> {
+    let request: FriendRequest = { userId, name: userId, message: message.trim(), requestedAt: Date.now() };
+    try {
+      const found = (await requests.list()).find((r) => r.userId === userId);
+      if (found) request = { ...found, message: found.message || request.message };
+    } catch (error: unknown) {
+      log.warn({ err: toError(error), userId }, "Could not look up friend request details");
+    }
+    log.info({ userId, name: request.name }, "New friend request");
+    try {
+      await this.deps.onFriendRequest(request);
+    } catch (error: unknown) {
+      log.error({ err: toError(error), userId }, "Friend request handler failed");
+    }
+  }
+
+  private listen(api: API, gateway: ZcaGateway, requests: FriendRequestService): Promise<CloseInfo> {
     const listener = api.listener;
 
     return new Promise<CloseInfo>((resolve) => {
@@ -211,6 +284,10 @@ export class ZaloConnection {
 
       listener.on("message", (message: Message) => {
         this.dispatch(message, gateway);
+      });
+
+      listener.on("friend_event", (event: FriendEvent) => {
+        this.handleFriendEvent(event, gateway, requests);
       });
 
       listener.on("old_messages", (messages: Message[]) => {
