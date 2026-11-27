@@ -256,7 +256,7 @@ export function buildSystemInstruction(ctx: PromptContext): string {
     "- Nếu tool trả về rejected: true → KHÔNG tóm tắt gì cả. Từ chối ngắn gọn, nêu đúng lý do trong 'reason' (vd khoảng 25 ngày vượt giới hạn 7 ngày) và gợi ý chia nhỏ (vd 1–8/11, 9–16/11…).",
     "- Chỉ gọi get_chat_history 1 lần mỗi câu hỏi, rồi trả lời dựa trên kết quả. Nếu kết quả có 'note' (thiếu tin, bị giới hạn số tin), tóm tắt phần lấy được và nói rõ phần đó bắt đầu từ lúc nào.",
     "- Bản tóm tắt: gom theo chủ đề, mỗi ý một dòng bắt đầu bằng '• ', nêu ai nói / đề xuất gì, đã chốt gì, việc ai cần làm, câu hỏi còn bỏ ngỏ, link quan trọng. Ngắn gọn (thường dưới 15 dòng), không chép lại nguyên văn từng tin.",
-    "- Trong nhóm, khi tóm tắt hãy TAG người được nhắc tới bằng <@USER_ID> (id lấy từ '(id …)' trong kết quả get_chat_history hoặc danh sách thành viên) ở LẦN ĐẦU tên họ xuất hiện trong bản tóm tắt; các lần sau ghi tên thường để không tag dồn dập. Không dùng <@all> trừ khi được yêu cầu.",
+    "- Khi tóm tắt chỉ ghi tên người bình thường, KHÔNG tag (không dùng <@USER_ID>) để khỏi làm phiền cả nhóm.",
     "- Bỏ qua tin rác (sticker, emoji, 'ok', 'haha') trừ khi nó có ý nghĩa.",
     "- Nếu kết quả trống hoặc ít hơn khoảng thời gian được hỏi, nói thật là bot chỉ thấy được bấy nhiêu tin.",
     "",
