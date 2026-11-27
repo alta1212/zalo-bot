@@ -16,7 +16,7 @@ Service Node.js + TypeScript dùng [`zca-js`](https://github.com/RFS-ADRENO/zca-
 - **Tools**: `web_search` (của Codex, chạy phía OpenAI; tắt bằng `CODEX_WEB_SEARCH=false`), `get_chat_history` (lấy lịch sử chat để tóm tắt), `save_memory`, `search_memory`, `update_memory`, `delete_memory`, `search_images` (tìm ảnh qua Tavily, gửi tối đa 4 ảnh sau câu trả lời; chỉ bật khi có `TAVILY_API_KEY`), `get_stickers` (gửi kèm 1 sticker Zalo khi câu trả lời có cảm xúc; tắt bằng `BOT_STICKERS=false`).
 - **Codex client**: gọi `/v1/responses` của codex-as-api, retry/backoff, cooldown khi 429, fallback sang model dự phòng (tuỳ chọn), cảnh báo Telegram khi quá tải (tối đa 1 lần / 10 phút).
 
-## Lệnh quản trị /status, /logout, /help
+## Lệnh quản trị (/status, /logout, kết bạn, /help)
 
 Chỉ chủ bot dùng được. Gõ ở một trong hai nơi:
 
@@ -29,7 +29,13 @@ Kết quả luôn gửi qua Telegram, người khác trên Zalo không thấy.
 | --- | --- |
 | `/status` | Trạng thái kết nối Zalo (tài khoản, kết nối từ lúc nào, lần ngắt gần nhất), Redis ping, model AI, uptime, RAM, thống kê từ lúc chạy (tin nhận, lượt AI trả lời/lỗi, lượt tóm tắt, người lạ bị chặn) |
 | `/logout` | Đăng xuất Zalo (gọi API logout của Zalo), xoá `zalo:session` trong Redis, đóng listener. Bot tự chạy lại luồng đăng nhập và gửi **QR mới** qua Telegram (dùng để đổi tài khoản / đăng nhập lại) |
+| `/requests` (`/ketban`, `/loimoi`) | Danh sách lời mời kết bạn Zalo đang chờ (tên, id, lời nhắn, gửi bao lâu rồi) |
+| `/accept <id>` (`/accept_<id>`, `/dongy <id>`) | Đồng ý kết bạn. Dạng `/accept_<id>` bấm được ngay trên Telegram |
+| `/accept all` | Đồng ý tất cả lời mời đang chờ (cách nhau 1,5 giây) |
+| `/reject <id>` (`/reject_<id>`, `/tuchoi <id>`) | Từ chối lời mời |
 | `/help` | Danh sách lệnh |
+
+**Lời mời kết bạn mới**: khi có người gửi lời mời kết bạn tới tài khoản Zalo của bot, bot gửi ngay qua Telegram (tên, id, lời nhắn, kèm sẵn `/accept_<id>` và `/reject_<id>`). Một người chỉ được báo tối đa 1 lần / 10 phút. Đồng ý xong thì người đó chat riêng được với AI ngay (cache bạn bè được làm mới).
 
 Thống kê nằm trong RAM nên về 0 khi bot khởi động lại.
 
@@ -179,6 +185,9 @@ rag:{group|user}:{threadId}:user:{userId}   SET   recordId có userId là subjec
 ```
 
 Tìm kiếm: lọc theo index userId (nếu có) + chấm điểm theo từ khoá trên nội dung và tên subject (không phân biệt dấu tiếng Việt). Đây là tìm kiếm từ khoá, chưa dùng embedding: phù hợp quy mô ghi nhớ của từng nhóm. Nếu cần tìm theo ngữ nghĩa, có thể thay `MemoryStore.search` bằng Upstash Vector mà không phải sửa handler.
+
+### Lời mời kết bạn (`src/zalo/friendRequests.ts`)
+Nghe sự kiện `friend_event` (loại `REQUEST`) của zca-js để báo Telegram. Danh sách lời mời đang chờ lấy từ `getFriendRecommendations` (lọc `recommType = ReceivedFriendRequest`); đồng ý/từ chối bằng `acceptFriendRequest` / `rejectFriendRequest`. Sự kiện kết bạn/huỷ kết bạn (`ADD`/`REMOVE`) và mỗi lần đồng ý đều làm mới cache bạn bè.
 
 ### Bạn bè (`src/zalo/friends.ts`)
 Danh sách bạn bè lấy bằng `getAllFriends`, cache trong RAM 10 phút. Người chưa có trong danh sách sẽ khiến bot tải lại danh sách (tối đa 1 lần/phút), nên ai vừa được chấp nhận kết bạn có thể chat gần như ngay. Nếu không tải được danh sách, bot **vẫn cho chat** (để API lỗi không chặn bạn bè thật) và cảnh báo Telegram.

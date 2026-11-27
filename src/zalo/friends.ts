@@ -30,6 +30,11 @@ export class FriendService {
     private readonly missRefreshMs: number = DEFAULT_MISS_REFRESH_MS,
   ) {}
 
+  /** Forces a reload on the next check (the stale list is kept as a fallback). */
+  public invalidate(): void {
+    this.loadedAt = 0;
+  }
+
   /**
    * True if `userId` is in the friend list. Throws only when the list has never been loaded and
    * loading it fails; a failed reload falls back to the previous (stale) list.

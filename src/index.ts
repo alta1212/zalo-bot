@@ -73,6 +73,7 @@ async function main(): Promise<void> {
   const stats = new BotStats();
   // The handler needs the admin controller, which needs the connection: bind the handler late.
   let handleMessage: IncomingMessageHandler | null = null;
+  let admin: AdminController | null = null;
   const connection = new ZaloConnection({
     sessionStore,
     history,
@@ -83,8 +84,9 @@ async function main(): Promise<void> {
     qrPauseMs: config.ZALO_QR_PAUSE_MS,
     logRawMessages: config.ZALO_LOG_RAW,
     onMessage: (message, gateway) => (handleMessage ? handleMessage(message, gateway) : Promise.resolve()),
+    onFriendRequest: (request) => (admin ? admin.notifyFriendRequest(request) : Promise.resolve()),
   });
-  const admin = new AdminController({
+  admin = new AdminController({
     zalo: connection,
     redis,
     notifier,
@@ -92,12 +94,13 @@ async function main(): Promise<void> {
     models: { primary: config.CODEX_PRIMARY_MODEL, fallback: config.CODEX_FALLBACK_MODEL },
     dmFriendsOnly: config.DM_FRIENDS_ONLY,
   });
-  handleMessage = createMessageHandler({ config, ai, memory, history, notifier, imageSearch, stats, admin });
+  const adminController = admin;
+  handleMessage = createMessageHandler({ config, ai, memory, history, notifier, imageSearch, stats, admin: adminController });
 
   try {
     await notifier.listenForCommands(async (text) => {
       const command = parseAdminCommand(text);
-      if (command) await admin.run(command, "telegram");
+      if (command) await adminController.run(command, "telegram");
     });
   } catch (error: unknown) {
     // Not fatal: the same commands still work from the bot's own Zalo account.

@@ -188,6 +188,11 @@ export class ZcaGateway implements ZaloGateway {
     return this.friends.isFriend(userId);
   }
 
+  /** Called when the friend list changed (accepted request, friend added/removed). */
+  public invalidateFriends(): void {
+    this.friends.invalidate();
+  }
+
   public async sendText(thread: ThreadRef, message: OutgoingMessage, replyTo?: ChatMessage): Promise<void> {
     const content: MessageContent = { msg: message.text };
     if (thread.kind === "group" && message.mentions.length > 0) {
