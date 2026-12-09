@@ -215,7 +215,8 @@ Model được yêu cầu viết `<@USER_ID>`; handler đổi thành `@Tên` kè
 
 Session Zalo nằm trong Redis nên redeploy/restart không cần quét lại QR.
 
-## Lưu ý
+## Lưu ý 
 
 - `zca-js` là API không chính thức; dùng tài khoản Zalo phụ để tránh rủi ro bị khoá.
 - Muốn bắt buộc quét QR lại: gõ `/logout` (hoặc xoá Redis key `zalo:session`).
+  
