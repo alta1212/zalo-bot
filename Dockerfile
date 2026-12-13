@@ -12,6 +12,11 @@ RUN npm run build
 
 # ---------- 2. prod-deps: runtime dependencies only ----------
 FROM node:20-bookworm-slim AS prod-deps
+# Module native (utf-8-validate, bufferutil) không có bản prebuilt cho arm64 -> node-gyp cần Python + trình biên dịch.
+# Chỉ cài ở stage này; stage runtime chỉ copy node_modules nên image cuối vẫn gọn.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends python3 make g++ \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
