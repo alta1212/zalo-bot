@@ -1,0 +1,14 @@
+# File này được workflow .github/workflows/deploy-vps.yml copy lên VPS (~/apps/zalo-bot).
+# Biến môi trường của bot nằm trong ~/apps/zalo-bot/app.env (tạo tay, không commit).
+services:
+  bot:
+    image: ghcr.io/alta1212/zalo-bot:${IMAGE_TAG:-latest}
+    container_name: zalo-bot # cố định tên: Zalo chỉ cho 1 kết nối, không bao giờ chạy 2 bản
+    restart: unless-stopped
+    env_file: app.env
+    stop_grace_period: 20s # bot bắt SIGTERM để đóng kết nối gọn
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

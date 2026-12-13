@@ -215,6 +215,40 @@ Model được yêu cầu viết `<@USER_ID>`; handler đổi thành `@Tên` kè
 
 Session Zalo nằm trong Redis nên redeploy/restart không cần quét lại QR.
 
+## Deploy lên VPS (GitHub Actions)
+
+Workflow [`.github/workflows/deploy-vps.yml`](./.github/workflows/deploy-vps.yml) chạy khi push lên `main` (bỏ qua thay đổi chỉ ở file `.md`) hoặc bấm **Run workflow**:
+
+1. **build**: build image `linux/arm64` (VPS Oracle là ARM) và push lên `ghcr.io/alta1212/zalo-bot` với tag `<commit sha>` và `latest`.
+2. **deploy**: copy [`deploy/docker-compose.yml`](./deploy/docker-compose.yml) lên `~/apps/zalo-bot`, SSH vào VPS, đăng nhập GHCR bằng **`GITHUB_TOKEN` của chính job** (hết hạn khi job xong, không cần lưu PAT trên VPS), `docker compose pull` + `up -d`, rồi logout.
+
+Không có zero-downtime, và **cố ý** như vậy: Zalo chỉ cho một kết nối, nên bot cũ phải dừng trước khi bot mới chạy. Mỗi lần deploy bot sẽ mất kết nối vài giây.
+
+### Cài đặt lần đầu
+
+1. **GitHub → Settings → Secrets and variables → Actions**, thêm:
+   - `VPS_HOST`: IP hoặc hostname của VPS
+   - `VPS_USER`: user SSH (vd `ubuntu`), phải thuộc group `docker`
+   - `VPS_SSH_KEY`: private key; public key tương ứng nằm trong `~/.ssh/authorized_keys` của user đó
+2. Trên VPS, tạo file biến môi trường (cùng nội dung như `.env` khi chạy local):
+   ```bash
+   mkdir -p ~/apps/zalo-bot
+   nano ~/apps/zalo-bot/app.env
+   ```
+3. **Tắt bot trên Northflank trước** (hoặc scale về 0), nếu không hai bot sẽ đá nhau (close code 3000).
+4. Push lên `main` hoặc vào tab Actions bấm **Run workflow**.
+
+### Dùng hằng ngày trên VPS
+
+```bash
+cd ~/apps/zalo-bot
+docker compose logs -f --tail 100   # xem log
+docker compose restart              # khởi động lại
+docker compose down                 # dừng bot
+```
+
+Rollback: vào tab Actions, mở lần chạy cũ của **Deploy VPS** → **Re-run all jobs**.
+
 ## Lưu ý 
 
 - `zca-js` là API không chính thức; dùng tài khoản Zalo phụ để tránh rủi ro bị khoá.
