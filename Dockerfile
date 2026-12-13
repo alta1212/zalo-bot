@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 
 # ---------- 1. build: install all deps and compile TypeScript ----------
-FROM node:20-bookworm-slim AS build
+# Biên dịch TypeScript trên kiến trúc của máy build (nhanh, không qua QEMU); dist/ là JS nên chạy được trên mọi kiến trúc
+FROM --platform=$BUILDPLATFORM node:20-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
